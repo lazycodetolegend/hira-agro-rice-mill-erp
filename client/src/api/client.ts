@@ -2,12 +2,23 @@ import { loadApiCache, saveApiCache } from '../offline/db';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
-let authToken: string | null = localStorage.getItem('rm_token');
+let authToken: string | null = localStorage.getItem('rm_token') || sessionStorage.getItem('rm_token');
 
-export function setAuthToken(token: string | null) {
+export function setAuthToken(token: string | null, rememberMe = true) {
   authToken = token;
-  if (token) localStorage.setItem('rm_token', token);
-  else localStorage.removeItem('rm_token');
+  if (!token) {
+    localStorage.removeItem('rm_token');
+    localStorage.removeItem('rm_remember');
+    sessionStorage.removeItem('rm_token');
+  } else if (rememberMe) {
+    localStorage.setItem('rm_token', token);
+    localStorage.setItem('rm_remember', '1');
+    sessionStorage.removeItem('rm_token');
+  } else {
+    sessionStorage.setItem('rm_token', token);
+    localStorage.removeItem('rm_token');
+    localStorage.removeItem('rm_remember');
+  }
 }
 
 export function getAuthToken() {
@@ -92,7 +103,8 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   }
 
   const controller = !options.signal ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  const timeoutMs = path.startsWith('/auth/me') ? 35000 : 12000;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
     const res = await fetch(`${API_BASE}${path}`, {

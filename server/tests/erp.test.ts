@@ -886,6 +886,8 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     });
     assert.equal(mgrOk.status, 200);
     assert.ok(mgrOk.json.token);
+    assert.equal(mgrOk.json.rememberMe, true);
+    assert.ok(new Date(mgrOk.json.expiresAt).getTime() > Date.now() + 5 * 365 * 24 * 60 * 60 * 1000);
 
     setEmailOtpSenderForTest(null);
   });

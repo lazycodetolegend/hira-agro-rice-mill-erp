@@ -907,6 +907,7 @@ export function initSchema() {
   ensureCol('auth_challenges', 'email_otp_hash', 'TEXT');
   ensureCol('auth_challenges', 'otp_attempts', 'INTEGER DEFAULT 0');
   ensureCol('auth_challenges', 'last_otp_sent_at', 'TEXT');
+  ensureCol('auth_challenges', 'remember_me', 'INTEGER DEFAULT 1');
 
   // Ensure default Admin email ID for OTP delivery
   db.exec(`

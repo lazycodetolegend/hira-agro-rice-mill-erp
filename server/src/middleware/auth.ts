@@ -69,8 +69,11 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
     return;
   }
 
-  // Sliding session renewal: logged-in devices remain signed in until explicit logout or Admin revocation
-  const renewedExpiry = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString();
+  // Sliding session renewal: Remember Me devices stay signed in until explicit logout or Admin revocation
+  const existingMs = new Date(row.expires_at).getTime();
+  const oneYearAhead = Date.now() + 365 * 24 * 60 * 60 * 1000;
+  const ttlMs = existingMs > oneYearAhead ? 10 * 365 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+  const renewedExpiry = new Date(Date.now() + ttlMs).toISOString();
   execute('UPDATE devices SET last_seen_at = ? WHERE id = ?', [now, row.device_id]);
   execute('UPDATE sessions SET expires_at = ? WHERE id = ?', [renewedExpiry, row.session_id]);
 

@@ -18,6 +18,7 @@ export function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [deviceName, setDeviceName] = useState('Mill Floor Terminal');
+  const [rememberMe, setRememberMe] = useState(true);
   const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(null);
   const [twoFaCode, setTwoFaCode] = useState('');
   const [offlinePin, setOfflinePin] = useState('');
@@ -51,7 +52,7 @@ export function LoginPage() {
           setError('');
           setBusy(true);
           try {
-            const ch = await loginWithGoogle(response.credential, deviceName);
+            const ch = await loginWithGoogle(response.credential, deviceName, rememberMe);
             if (ch) setChallenge(ch);
           } catch (err: any) {
             setError(err.message || 'Google Sign-In failed');
@@ -80,14 +81,14 @@ export function LoginPage() {
     script.defer = true;
     script.onload = initGoogleButton;
     document.head.appendChild(script);
-  }, [googleClientId, challenge, deviceName, loginWithGoogle]);
+  }, [googleClientId, challenge, deviceName, rememberMe, loginWithGoogle]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setBusy(true);
     try {
-      const ch = await login(username, password, deviceName);
+      const ch = await login(username, password, deviceName, rememberMe);
       if (ch) {
         setChallenge(ch);
         setTwoFaCode('');
@@ -197,6 +198,16 @@ export function LoginPage() {
                   className="input-field"
                 />
               </div>
+
+              <label className="flex items-center gap-2.5 text-sm font-semibold text-[#1F2937] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 accent-[#1B4D3E] rounded"
+                />
+                <span>Remember me (stay logged in until I log out)</span>
+              </label>
 
               <button type="submit" disabled={busy} className="btn-primary w-full text-base">
                 <Lock className="w-5 h-5" /> {busy ? t('common.loading') : t('login.signIn')}

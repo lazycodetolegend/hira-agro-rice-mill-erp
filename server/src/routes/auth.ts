@@ -38,7 +38,8 @@ const twoFaLimiter = createRateLimiter('2fa', 25, 60_000);
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
-const SESSION_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_REMEMBER_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_SHORT_MS = 12 * 60 * 60 * 1000;
 
 export function sanitizeBusiness(biz: any) {
   if (!biz) return biz;
@@ -101,7 +102,8 @@ function issueAuthenticatedSession(
   deviceKey: string,
   deviceName: string,
   platform: string,
-  authMethod: string
+  authMethod: string,
+  rememberMe = true
 ) {
   const now = nowIso();
   const result = withTransaction(() => {
@@ -133,7 +135,8 @@ function issueAuthenticatedSession(
     }
 
     const { rawToken, tokenHash } = generateSessionToken();
-    const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    const ttlMs = rememberMe ? SESSION_TTL_REMEMBER_MS : SESSION_TTL_SHORT_MS;
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
     execute(
       `INSERT INTO sessions (id, business_id, user_id, device_id, token_hash, expires_at, is_revoked, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -162,6 +165,7 @@ function issueAuthenticatedSession(
   return {
     token: result.rawToken,
     expiresAt: result.expiresAt,
+    rememberMe,
     deviceId: result.deviceId,
     user: {
       id: user.id,
@@ -186,16 +190,17 @@ function createTwoFactorChallenge(
   authMethod: string,
   deviceKey: string,
   deviceName: string,
-  platform: string
+  platform: string,
+  rememberMe = true
 ) {
   const { rawToken, tokenHash } = generateSessionToken();
   const now = nowIso();
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
   execute(
     `INSERT INTO auth_challenges (
-      id, business_id, user_id, token_hash, auth_method, two_fa_type, device_key, device_name, platform, expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'TOTP', ?, ?, ?, ?, ?)`,
-    [newId(), user.business_id, user.id, tokenHash, authMethod, deviceKey, deviceName, platform || 'web', expiresAt, now]
+      id, business_id, user_id, token_hash, auth_method, two_fa_type, device_key, device_name, platform, remember_me, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'TOTP', ?, ?, ?, ?, ?, ?)`,
+    [newId(), user.business_id, user.id, tokenHash, authMethod, deviceKey, deviceName, platform || 'web', rememberMe ? 1 : 0, expiresAt, now]
   );
   return {
     requires2FA: true,
@@ -212,7 +217,8 @@ async function createAndSendEmailOtpChallenge(
   authMethod: string,
   deviceKey: string,
   deviceName: string,
-  platform: string
+  platform: string,
+  rememberMe = true
 ) {
   const targetEmail = (user.email || user.google_email || '').trim().toLowerCase();
   if (!targetEmail) {
@@ -236,9 +242,9 @@ async function createAndSendEmailOtpChallenge(
   execute(
     `INSERT INTO auth_challenges (
       id, business_id, user_id, token_hash, auth_method, two_fa_type, email_otp_hash, otp_attempts, last_otp_sent_at,
-      device_key, device_name, platform, expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'EMAIL_OTP', ?, 0, ?, ?, ?, ?, ?, ?)`,
-    [newId(), user.business_id, user.id, tokenHash, authMethod, otpHash, now, deviceKey, deviceName, platform || 'web', expiresAt, now]
+      device_key, device_name, platform, remember_me, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'EMAIL_OTP', ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+    [newId(), user.business_id, user.id, tokenHash, authMethod, otpHash, now, deviceKey, deviceName, platform || 'web', rememberMe ? 1 : 0, expiresAt, now]
   );
 
   recordAudit({
@@ -277,6 +283,7 @@ const LoginSchema = z.object({
   deviceKey: z.string().min(2).max(120).optional(),
   deviceName: z.string().min(1).max(120).optional(),
   platform: z.string().max(60).optional(),
+  rememberMe: z.boolean().optional(),
 });
 
 authRouter.post('/login', loginLimiter, async (req, res) => {
@@ -286,7 +293,8 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
     return;
   }
 
-  const { username, password, deviceKey, deviceName, platform } = parsed.data;
+  const { username, password, deviceKey, deviceName, platform, rememberMe } = parsed.data;
+  const remember = rememberMe !== false;
   const dKey = deviceKey || `web-${req.ip || 'local'}`;
   const dName = deviceName || 'Web / Mobile Browser';
 
@@ -342,7 +350,7 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
   // Primary 2-Step Verification: One-Time OTP sent exclusively to user's registered Email ID
   if (isEmailOtpActiveForBusiness(biz)) {
     try {
-      const ch = await createAndSendEmailOtpChallenge(user, biz, 'PASSWORD+EMAIL_OTP', dKey, dName, platform || 'web');
+      const ch = await createAndSendEmailOtpChallenge(user, biz, 'PASSWORD+EMAIL_OTP', dKey, dName, platform || 'web', remember);
       res.json(ch);
       return;
     } catch (err: any) {
@@ -359,12 +367,12 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
 
   // Legacy Authenticator TOTP fallback if Email OTP is not yet configured
   if (user.totp_enabled) {
-    res.json(createTwoFactorChallenge(user, 'PASSWORD+2FA', dKey, dName, platform || 'web'));
+    res.json(createTwoFactorChallenge(user, 'PASSWORD+2FA', dKey, dName, platform || 'web', remember));
     return;
   }
 
   try {
-    res.json(issueAuthenticatedSession(user, dKey, dName, platform || 'web', 'PASSWORD'));
+    res.json(issueAuthenticatedSession(user, dKey, dName, platform || 'web', 'PASSWORD', remember));
   } catch (err: any) {
     if (err?.message === 'DEVICE_REVOKED') {
       res.status(403).json({ error: 'This device has been revoked by Admin.' });
@@ -490,7 +498,8 @@ authRouter.post('/verify-2fa', twoFaLimiter, (req, res) => {
         challenge.device_key,
         challenge.device_name,
         challenge.platform || 'web',
-        challenge.auth_method
+        challenge.auth_method,
+        challenge.remember_me !== 0
       )
     );
   } catch (err: any) {
@@ -552,7 +561,8 @@ authRouter.post('/resend-otp', twoFaLimiter, async (req, res) => {
 // Google Sign-In (Whitelisted users only)
 authRouter.post('/google', loginLimiter, async (req, res) => {
   try {
-    const { idToken, deviceKey, deviceName, platform } = req.body || {};
+    const { idToken, deviceKey, deviceName, platform, rememberMe } = req.body || {};
+    const remember = rememberMe !== false;
     if (!idToken) {
       res.status(400).json({ error: 'Google ID token is required.' });
       return;
@@ -598,17 +608,17 @@ authRouter.post('/google', loginLimiter, async (req, res) => {
     const fullBiz = queryOne<any>('SELECT * FROM businesses WHERE id = ?', [user.business_id]);
 
     if (isEmailOtpActiveForBusiness(fullBiz)) {
-      const ch = await createAndSendEmailOtpChallenge(user, fullBiz, 'GOOGLE+EMAIL_OTP', dKey, dName, platform || 'web');
+      const ch = await createAndSendEmailOtpChallenge(user, fullBiz, 'GOOGLE+EMAIL_OTP', dKey, dName, platform || 'web', remember);
       res.json(ch);
       return;
     }
 
     if (user.totp_enabled) {
-      res.json(createTwoFactorChallenge(user, 'GOOGLE+2FA', dKey, dName, platform || 'web'));
+      res.json(createTwoFactorChallenge(user, 'GOOGLE+2FA', dKey, dName, platform || 'web', remember));
       return;
     }
 
-    res.json(issueAuthenticatedSession(user, dKey, dName, platform || 'web', 'GOOGLE'));
+    res.json(issueAuthenticatedSession(user, dKey, dName, platform || 'web', 'GOOGLE', remember));
   } catch (err: any) {
     if (err?.message === 'DEVICE_REVOKED') {
       res.status(403).json({ error: 'This device has been revoked by Admin.' });

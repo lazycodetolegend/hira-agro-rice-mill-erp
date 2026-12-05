@@ -40,10 +40,10 @@ interface AuthCtx {
   offlineUnlocked: boolean;
   hasCachedSession: boolean;
   requiresPinForOffline: boolean;
-  login: (username: string, password: string, deviceName?: string) => Promise<TwoFactorChallenge | null>;
+  login: (username: string, password: string, deviceName?: string, rememberMe?: boolean) => Promise<TwoFactorChallenge | null>;
   verify2FA: (challengeToken: string, code: string) => Promise<void>;
   resendOtp: (challengeToken: string) => Promise<{ maskedEmail: string }>;
-  loginWithGoogle: (idToken: string, deviceName?: string) => Promise<TwoFactorChallenge | null>;
+  loginWithGoogle: (idToken: string, deviceName?: string, rememberMe?: boolean) => Promise<TwoFactorChallenge | null>;
   unlockOffline: (pin?: string) => Promise<boolean>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -64,7 +64,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const applyAuthenticatedResponse = useCallback(
     async (data: any) => {
-      setAuthToken(data.token);
+      const remember = data.rememberMe !== false;
+      setAuthToken(data.token, remember);
       if (data.business?.id || data.user?.id) {
         localStorage.setItem('rm_scope_id', data.business?.id || data.user?.id);
       }
@@ -73,27 +74,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setDeviceId(data.deviceId);
       setOfflineUnlocked(false);
       if (data.user?.preferredLang) setLang(data.user.preferredLang);
-      await saveEncryptedSession({
-        token: data.token,
-        user: data.user,
-        business: data.business,
-        deviceId: data.deviceId,
-      });
-      setHasCachedSession(true);
+      if (remember) {
+        await saveEncryptedSession({
+          token: data.token,
+          user: data.user,
+          business: data.business,
+          deviceId: data.deviceId,
+        });
+        setHasCachedSession(true);
+      } else {
+        await clearOfflineSession();
+        setHasCachedSession(false);
+      }
       setRequiresPinForOffline(await hasOfflinePin());
     },
     [setLang]
   );
 
   const refreshSession = useCallback(async () => {
-    const token = getAuthToken();
-    const cached = await loadEncryptedSession();
+    const remembered = localStorage.getItem('rm_remember') === '1';
+    const cached = remembered ? await loadEncryptedSession() : null;
+    let token = getAuthToken();
+    if (!token && remembered && cached?.token) {
+      token = cached.token;
+      setAuthToken(token, true);
+    }
+
     setHasCachedSession(Boolean(cached?.user));
-    setRequiresPinForOffline(await hasOfflinePin());
+    const pinNeeded = await hasOfflinePin();
+    setRequiresPinForOffline(pinNeeded);
 
     if (!token) {
       setLoading(false);
       return;
+    }
+
+    const pinSatisfied = !pinNeeded || sessionStorage.getItem('rm_pin_unlocked') === '1';
+
+    // Immediately keep remembered user logged in (0ms load, even offline or during server cold start)
+    if (cached?.user && pinSatisfied) {
+      setUser(cached.user);
+      setBusiness(cached.business);
+      setDeviceId(cached.deviceId);
+      if (cached.user?.preferredLang) setLang(cached.user.preferredLang);
+      setLoading(false);
     }
 
     if (navigator.onLine) {
@@ -104,26 +128,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setDeviceId(data.deviceId);
         setOfflineUnlocked(false);
         if (data.user?.preferredLang) setLang(data.user.preferredLang);
-        await saveEncryptedSession({ token, user: data.user, business: data.business, deviceId: data.deviceId });
+        if (remembered) {
+          await saveEncryptedSession({ token, user: data.user, business: data.business, deviceId: data.deviceId });
+        }
       } catch (err) {
+        // ONLY sign out when the server explicitly rejects/revokes the session (HTTP 401)
         if (err instanceof ApiError && err.status === 401) {
           setAuthToken(null);
+          sessionStorage.removeItem('rm_pin_unlocked');
           await clearOfflineSession();
           setHasCachedSession(false);
           setUser(null);
           setBusiness(null);
           setDeviceId(null);
-        } else if (cached?.user && !(await hasOfflinePin())) {
+        } else if (cached?.user && pinSatisfied) {
           setUser(cached.user);
           setBusiness(cached.business);
           setDeviceId(cached.deviceId);
           setOfflineUnlocked(true);
-        } else {
-          setAuthToken(null);
-          setUser(null);
         }
       }
-    } else if (cached?.user && !(await hasOfflinePin())) {
+    } else if (cached?.user && pinSatisfied) {
       setUser(cached.user);
       setBusiness(cached.business);
       setDeviceId(cached.deviceId);
@@ -136,7 +161,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshSession();
   }, [refreshSession]);
 
-  const login = async (username: string, password: string, deviceName?: string): Promise<TwoFactorChallenge | null> => {
+  const login = async (
+    username: string,
+    password: string,
+    deviceName?: string,
+    rememberMe = true
+  ): Promise<TwoFactorChallenge | null> => {
     const deviceKey = getOrCreateDeviceKey();
     const data = await apiFetch('/auth/login', {
       method: 'POST',
@@ -146,6 +176,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         deviceKey,
         deviceName: deviceName || navigator.userAgent.slice(0, 40),
         platform: navigator.platform || 'web',
+        rememberMe,
       }),
     });
     if (data.requires2FA) {
@@ -175,7 +206,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const loginWithGoogle = async (idToken: string, deviceName?: string): Promise<TwoFactorChallenge | null> => {
+  const loginWithGoogle = async (
+    idToken: string,
+    deviceName?: string,
+    rememberMe = true
+  ): Promise<TwoFactorChallenge | null> => {
     const deviceKey = getOrCreateDeviceKey();
     const data = await apiFetch('/auth/google', {
       method: 'POST',
@@ -184,6 +219,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         deviceKey,
         deviceName: deviceName || navigator.userAgent.slice(0, 40),
         platform: navigator.platform || 'web',
+        rememberMe,
       }),
     });
     if (data.requires2FA) {
@@ -203,10 +239,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (pinRequired) {
       const ok = await verifyOfflinePin(pin || '');
       if (!ok) return false;
+      sessionStorage.setItem('rm_pin_unlocked', '1');
     }
     const cached = await loadEncryptedSession();
     if (cached?.user) {
-      if (cached.token) setAuthToken(cached.token);
+      if (cached.token) setAuthToken(cached.token, true);
       setUser(cached.user);
       setBusiness(cached.business);
       setDeviceId(cached.deviceId);
@@ -222,6 +259,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setAuthToken(null);
     localStorage.removeItem('rm_scope_id');
+    sessionStorage.removeItem('rm_pin_unlocked');
     await clearOfflineSession();
     await clearApiCache();
     setHasCachedSession(false);
