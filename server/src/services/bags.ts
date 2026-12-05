@@ -329,6 +329,8 @@ export function createBags(input: CreateBagsInput) {
         net_weight_kg: spec.netKg,
         gross_weight_kg: spec.grossKg,
         tare_weight_kg: spec.tareKg,
+        cost_rate_per_kg: costRate,
+        sale_price_per_kg: saleRate,
         current_status: 'Generated',
         packing_date: packingDate,
       });

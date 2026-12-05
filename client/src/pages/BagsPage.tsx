@@ -35,6 +35,9 @@ export function BagsPage({
   const [productId, setProductId] = useState(initialLot?.product_id || '');
   const [productName, setProductName] = useState(initialLot?.product_name || '');
   const [warehouseId, setWarehouseId] = useState(initialLot?.warehouse_id || '');
+  const [ratePerKg, setRatePerKg] = useState(
+    initialLot?.rate_per_kg !== undefined && initialLot?.rate_per_kg !== null ? String(initialLot.rate_per_kg) : ''
+  );
   const [mode, setMode] = useState<'FIXED' | 'VARIABLE'>('FIXED');
   const [count, setCount] = useState('10');
   const [fixedNetKg, setFixedNetKg] = useState('50');
@@ -86,6 +89,11 @@ export function BagsPage({
       (p: any) => p.name.trim().toLowerCase() === trimmedProductName.toLowerCase()
     );
     const resolvedProductId = matchedProduct ? matchedProduct.id : undefined;
+    const parsedRate = ratePerKg.trim() !== '' ? Number(ratePerKg) : undefined;
+    if (parsedRate !== undefined && (Number.isNaN(parsedRate) || parsedRate < 0)) {
+      setError('Rate per kg must be zero or positive.');
+      return;
+    }
 
     try {
       if (isOnline) {
@@ -97,6 +105,8 @@ export function BagsPage({
             productId: resolvedProductId,
             productName: trimmedProductName,
             warehouseId,
+            salePricePerKg: parsedRate,
+            costRatePerKg: sourceType === 'OPENING' && parsedRate !== undefined ? parsedRate : undefined,
             mode,
             count: mode === 'FIXED' ? Number(count) : undefined,
             fixedNetWeightKg: mode === 'FIXED' ? Number(fixedNetKg) : undefined,
@@ -136,6 +146,8 @@ export function BagsPage({
             net_weight_kg: net,
             tare_weight_kg: tare,
             gross_weight_kg: net + tare,
+            sale_price_per_kg: parsedRate ?? 0,
+            cost_rate_per_kg: parsedRate ?? 0,
             packing_date: now.slice(0, 10),
             current_status: 'Generated',
             sync_status: 'Local',
@@ -150,6 +162,8 @@ export function BagsPage({
           productId: resolvedProductId,
           productName: trimmedProductName,
           warehouseId,
+          salePricePerKg: parsedRate,
+          costRatePerKg: sourceType === 'OPENING' && parsedRate !== undefined ? parsedRate : undefined,
           mode,
           fixedTareWeightKg: Number(fixedTareKg),
           clientBags,
@@ -212,7 +226,7 @@ export function BagsPage({
       {showCreate && (
         <form onSubmit={handleBulkCreate} className="card p-4 sm:p-5 space-y-4">
           <h2 className="font-bold text-lg text-[#1B4D3E]">Create Individual / Bulk Bags</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="text-xs font-bold text-stone-600">Source</label>
               <select value={sourceType} onChange={(e) => setSourceType(e.target.value as any)} className="input-field">
@@ -267,6 +281,18 @@ export function BagsPage({
               <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className="input-field" required>
                 {catalog.warehouses.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-stone-600">Rate per kg (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={ratePerKg}
+                onChange={(e) => setRatePerKg(e.target.value)}
+                placeholder="e.g. 52"
+                className="input-field"
+              />
             </div>
           </div>
 
@@ -399,6 +425,7 @@ export function BagsPage({
               <th className="p-3">Bag Number</th>
               <th className="p-3">Product</th>
               <th className="p-3">Net Wt</th>
+              <th className="p-3">Rate / kg</th>
               <th className="p-3">Lot / Batch</th>
               <th className="p-3">Warehouse</th>
               <th className="p-3">Status</th>
@@ -420,6 +447,11 @@ export function BagsPage({
                 <td className="p-3 font-bold text-[#1B4D3E]">{b.bag_number}</td>
                 <td className="p-3">{b.product_name}</td>
                 <td className="p-3 font-semibold">{b.net_weight_kg} kg</td>
+                <td className="p-3 text-xs font-semibold">
+                  {Number(b.sale_price_per_kg || b.cost_rate_per_kg || 0) > 0
+                    ? `₹${Number(b.sale_price_per_kg || b.cost_rate_per_kg).toLocaleString('en-IN')}/kg`
+                    : '—'}
+                </td>
                 <td className="p-3 text-xs">{b.lot_number || b.production_batch_number || b.batch_lot_ref || '—'}</td>
                 <td className="p-3 text-xs">{b.warehouse_name}</td>
                 <td className="p-3">
@@ -456,6 +488,11 @@ export function BagsPage({
             <div className="grid grid-cols-2 gap-2 text-sm">
               <div className="bg-[#FAF7F0] p-2.5 rounded-xl"><strong>Product:</strong> {detailBag.product_name}</div>
               <div className="bg-[#FAF7F0] p-2.5 rounded-xl"><strong>Net Weight:</strong> {detailBag.net_weight_kg} kg</div>
+              {(Number(detailBag.sale_price_per_kg || 0) > 0 || Number(detailBag.cost_rate_per_kg || 0) > 0) && (
+                <div className="bg-[#FAF7F0] p-2.5 rounded-xl">
+                  <strong>Rate / kg:</strong> ₹{Number(detailBag.sale_price_per_kg || detailBag.cost_rate_per_kg).toLocaleString('en-IN')}/kg
+                </div>
+              )}
               <div className="bg-[#FAF7F0] p-2.5 rounded-xl"><strong>Lot / Batch:</strong> {detailBag.lot_number || detailBag.production_batch_number || '—'}</div>
               <div className="bg-[#FAF7F0] p-2.5 rounded-xl"><strong>Warehouse:</strong> {detailBag.warehouse_name}</div>
               <div className="bg-[#FAF7F0] p-2.5 rounded-xl"><strong>Packing Date:</strong> {detailBag.packing_date}</div>
