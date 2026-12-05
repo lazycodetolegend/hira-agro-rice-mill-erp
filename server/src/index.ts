@@ -4,6 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { initSchema } from './db/schema.js';
 import { seedInitialDemoBusiness } from './db/seed.js';
+import { getDirtyVersion } from './db/connection.js';
+import {
+  closeMongoClient,
+  flushDatabaseToMongo,
+  getLastFlushedVersion,
+  getStorageStatus,
+  isMongoConfigured,
+  restoreDatabaseFromMongo,
+} from './db/mongoStore.js';
 import { authRouter } from './routes/auth.js';
 import { mastersRouter } from './routes/masters.js';
 import { lotsRouter } from './routes/lots.js';
@@ -74,8 +83,38 @@ export function createApp() {
 
   app.use(express.json({ limit: '10mb' }));
 
+  // Persist committed writes directly to MongoDB Atlas before sending HTTP response
+  app.use('/api', (req, res, next) => {
+    if (!isMongoConfigured() || !['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    let intercepted = false;
+    (res as any).json = (body: any) => {
+      if (intercepted) return res;
+      intercepted = true;
+      if (getDirtyVersion() !== getLastFlushedVersion()) {
+        flushDatabaseToMongo()
+          .catch(() => {})
+          .finally(() => origJson(body));
+      } else {
+        origJson(body);
+      }
+      return res;
+    };
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'rice-mill-erp', timestamp: new Date().toISOString() });
+    const st = getStorageStatus();
+    res.json({
+      status: 'ok',
+      service: 'rice-mill-erp',
+      storage: st.engine,
+      mongoConnected: st.connected,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.use('/api/auth', authRouter);
@@ -111,9 +150,23 @@ export function createApp() {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]).includes('index');
 if (isMain) {
-  const PORT = Number(process.env.PORT || 4000);
-  const app = createApp();
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Rice Mill ERP API listening on http://localhost:${PORT}`);
-  });
+  (async () => {
+    await restoreDatabaseFromMongo();
+    const PORT = Number(process.env.PORT || 4000);
+    const app = createApp();
+    if (isMongoConfigured() && getDirtyVersion() !== getLastFlushedVersion()) {
+      await flushDatabaseToMongo(true);
+    }
+    const server = app.listen(PORT, '0.0.0.0', () => {
+      const st = getStorageStatus();
+      console.log(`Rice Mill ERP API listening on http://localhost:${PORT} [Storage: ${st.engine}]`);
+    });
+    const shutdown = async () => {
+      await flushDatabaseToMongo().catch(() => {});
+      await closeMongoClient();
+      server.close(() => process.exit(0));
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+  })();
 }

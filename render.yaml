@@ -14,3 +14,7 @@ services:
         generateValue: true
       - key: RICE_MILL_DATA_DIR
         value: /opt/render/project/src/data
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: hira_agro_erp

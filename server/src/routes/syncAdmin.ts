@@ -6,6 +6,7 @@ import { PERMISSIONS } from '../middleware/rbac.js';
 import { processSyncPush, resolveSyncConflict, getSyncSnapshot } from '../services/sync.js';
 import { getStockValuationReport, getAccountLedger } from '../services/reports.js';
 import { clearDemoTransactions, seedInitialDemoBusiness } from '../db/seed.js';
+import { flushDatabaseToMongo, getStorageStatus } from '../db/mongoStore.js';
 import { recordAudit } from '../middleware/audit.js';
 
 export const syncAdminRouter = Router();
@@ -290,6 +291,15 @@ syncAdminRouter.post('/attachments', requireAuth, (req, res) => {
     ]
   );
   res.status(201).json({ id, fileName });
+});
+
+syncAdminRouter.get('/admin/storage-status', requireAuth, requirePermission(PERMISSIONS.BACKUP_MANAGE), (_req, res) => {
+  res.json(getStorageStatus());
+});
+
+syncAdminRouter.post('/admin/storage-sync', requireAuth, requirePermission(PERMISSIONS.BACKUP_MANAGE), async (_req, res) => {
+  await flushDatabaseToMongo(true);
+  res.json(getStorageStatus());
 });
 
 // Backup Export & Demo Reset

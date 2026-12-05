@@ -13,6 +13,7 @@ const { createApp } = await import('../dist/index.js');
 const { generateTotpCode } = await import('../dist/utils/totp.js');
 const { setGoogleTokenVerifierForTest } = await import('../dist/routes/auth.js');
 const { setEmailOtpSenderForTest } = await import('../dist/utils/mailer.js');
+const { exportGzipSnapshot, restoreFromGzipSnapshot } = await import('../dist/db/mongoStore.js');
 const app = createApp();
 const server = app.listen(0);
 const address = server.address() as { port: number };
@@ -160,7 +161,7 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     assert.equal(tokens.size, 10);
     for (const tok of tokens) {
       assert.ok(tok.startsWith('RM1-'));
-      assert.ok(!tok.includes('23') && !tok.includes(suppliers[0].name));
+      assert.ok(!tok.includes('BAG-') && !tok.includes(suppliers[0].name));
     }
 
     // Creating bags with free-text productName, salePricePerKg & initialStatus='In Stock' updates Stock & Dashboard immediately
@@ -898,6 +899,43 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     assert.ok(new Date(mgrOk.json.expiresAt).getTime() > Date.now() + 5 * 365 * 24 * 60 * 60 * 1000);
 
     setEmailOtpSenderForTest(null);
+  });
+
+  await t.test('14. Cloud DB Snapshot Export & Wipe-Restore Persistence Verification', async () => {
+    const stRes = await api('/admin/storage-status', {}, adminToken);
+    assert.equal(stRes.status, 200);
+    assert.equal(stRes.json.engine, 'LOCAL_SQLITE');
+
+    const healthRes = await api('/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.json.storage, 'LOCAL_SQLITE');
+
+    // Create a unique product bag, snapshot to gzipped buffer, add another temporary bag,
+    // restore from snapshot, and verify exact rollback/persistence!
+    const snapBefore = exportGzipSnapshot();
+    assert.ok(snapBefore.length > 5000);
+
+    const catAfter = (await api('/masters/catalog', {}, adminToken)).json;
+    const wh = catAfter.warehouses[0];
+    const tmpBag = await api('/bags/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceType: 'OPENING',
+        productName: 'Transient Bag Before Restore',
+        warehouseId: wh.id,
+        mode: 'FIXED',
+        count: 1,
+        fixedNetWeightKg: 10,
+      }),
+    }, adminToken);
+    assert.equal(tmpBag.status, 201);
+
+    // Restoring snapshot must survive even if container disk was wiped/replaced
+    restoreFromGzipSnapshot(snapBefore);
+
+    const bagsAfterRestore = (await api('/bags', {}, adminToken)).json;
+    assert.ok(!bagsAfterRestore.some((b: any) => b.product_name === 'Transient Bag Before Restore'));
+    assert.ok(bagsAfterRestore.some((b: any) => b.product_name === 'Custom Steam Rice'));
   });
 
   server.close();

@@ -29,6 +29,7 @@ export function SettingsAdminPage() {
   const [smtpPass, setSmtpPass] = useState('');
   const [testOtpEmail, setTestOtpEmail] = useState('hiraagroindustry51@gmail.com');
   const [emailOtpStatus, setEmailOtpStatus] = useState<any>(null);
+  const [storageStatus, setStorageStatus] = useState<any>(null);
 
   // New User
   const [newUsername, setNewUsername] = useState('');
@@ -64,6 +65,9 @@ export function SettingsAdminPage() {
     }
     setCustomFields(await apiFetch('/admin/custom-fields'));
     if (hasPerm('audit.view')) setAuditLogs(await apiFetch('/admin/audit-logs'));
+    if (hasPerm('backup.manage')) {
+      setStorageStatus(await apiFetch('/admin/storage-status').catch(() => null));
+    }
   };
 
   useEffect(() => {
@@ -474,18 +478,52 @@ export function SettingsAdminPage() {
       )}
 
       {tab === 'BACKUP' && (
-        <div className="card p-4 space-y-4">
-          <div className="flex flex-wrap gap-3">
-            <button onClick={downloadBackup} className="btn-primary">
-              <Download className="w-5 h-5" /> Export Full JSON Backup
-            </button>
-            <button onClick={clearDemo} className="btn-amber">
-              <Database className="w-5 h-5" /> Clear Demo Transactions (Switch to Live)
-            </button>
+        <div className="space-y-4">
+          <div className="card p-4 space-y-3 border-l-4 border-l-[#1B4D3E]">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h3 className="font-bold text-base text-[#1B4D3E]">Cloud Database Persistence (MongoDB Atlas)</h3>
+                <p className="text-xs text-stone-600">
+                  {storageStatus?.engine === 'MONGODB_ATLAS'
+                    ? `Permanent cloud storage active (${storageStatus.dbName})${storageStatus.lastSyncedAt ? ` • Last synced: ${new Date(storageStatus.lastSyncedAt).toLocaleString('en-IN')}` : ''}`
+                    : 'Running on local SQLite. Add MONGODB_URI in Render Environment Variables to store all business data permanently on MongoDB Atlas.'}
+                </p>
+                {storageStatus?.lastError && (
+                  <p className="text-xs text-red-700 font-semibold mt-1">Sync warning: {storageStatus.lastError}</p>
+                )}
+              </div>
+              <span className={`px-3 py-1 rounded-full text-xs font-bold ${storageStatus?.engine === 'MONGODB_ATLAS' ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900'}`}>
+                {storageStatus?.engine === 'MONGODB_ATLAS' ? 'MONGODB ATLAS ACTIVE ✓' : 'LOCAL SQLITE'}
+              </span>
+            </div>
+            {storageStatus?.engine === 'MONGODB_ATLAS' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const st = await apiFetch('/admin/storage-sync', { method: 'POST' });
+                  setStorageStatus(st);
+                  setMsg('Database synced to MongoDB Atlas.');
+                }}
+                className="btn-secondary text-xs"
+              >
+                <Database className="w-4 h-4" /> Sync Snapshot to MongoDB Atlas Now
+              </button>
+            )}
           </div>
-          <p className="text-xs text-stone-600">
-            SQLite database file is stored persistently on the server under <code>server/data/ricemill.sqlite</code> in WAL mode. Back up both the JSON export and the SQLite file daily.
-          </p>
+
+          <div className="card p-4 space-y-4">
+            <div className="flex flex-wrap gap-3">
+              <button onClick={downloadBackup} className="btn-primary">
+                <Download className="w-5 h-5" /> Export Full JSON Backup
+              </button>
+              <button onClick={clearDemo} className="btn-amber">
+                <Database className="w-5 h-5" /> Clear Demo Transactions (Switch to Live)
+              </button>
+            </div>
+            <p className="text-xs text-stone-600">
+              Export regular JSON backups anytime. When MongoDB Atlas is connected via <code>MONGODB_URI</code>, every change also persists automatically in your Atlas cluster.
+            </p>
+          </div>
         </div>
       )}
     </div>

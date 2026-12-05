@@ -1,6 +1,7 @@
-import { db } from './connection.js';
+import { getDb } from './connection.js';
 
 export function initSchema() {
+  const db = getDb();
   db.exec(`
     -- 1. Businesses (Tenant root)
     CREATE TABLE IF NOT EXISTS businesses (
