@@ -57,6 +57,7 @@ export interface CreateBagsInput {
   costRatePerKg?: number;
   salePricePerKg?: number;
   standardSizeKg?: number;
+  initialStatus?: 'Generated' | 'In Stock';
   mode: 'FIXED' | 'VARIABLE';
   count?: number;
   fixedNetWeightKg?: number;
@@ -223,6 +224,7 @@ export function createBags(input: CreateBagsInput) {
     const packingDate = input.packingDate || now.slice(0, 10);
     const costRate = input.costRatePerKg ?? (lot ? lot.landed_cost_per_kg : 0);
     const saleRate = input.salePricePerKg ?? prod.default_sale_rate_per_kg ?? 0;
+    const bagStatus: BagStatus = input.initialStatus === 'In Stock' ? 'In Stock' : 'Generated';
 
     const createdBags: any[] = [];
     for (const spec of bagSpecs) {
@@ -275,7 +277,7 @@ export function createBags(input: CreateBagsInput) {
           warehouse_id, location_id, cost_rate_per_kg, cost_value, sale_price_per_kg,
           current_status, print_count, notes, sync_status, is_demo,
           created_at, updated_at, created_by, updated_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'kg', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Generated', 0, ?, 'Synced', ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'kg', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Synced', ?, ?, ?, ?, ?)`,
         [
           bagId,
           input.businessId,
@@ -305,6 +307,7 @@ export function createBags(input: CreateBagsInput) {
           costRate,
           costValue,
           saleRate,
+          bagStatus,
           spec.notes ?? input.notes ?? null,
           input.isDemo ?? 0,
           now,
@@ -318,8 +321,18 @@ export function createBags(input: CreateBagsInput) {
         `INSERT INTO bag_events (
           id, business_id, bag_id, previous_status, new_status, scan_mode,
           user_id, device_id, occurred_at, synced_at, note
-        ) VALUES (?, ?, ?, NULL, 'Generated', 'RECEIVE', ?, ?, ?, ?, ?)`,
-        [newId(), input.businessId, bagId, input.userId, input.deviceId, now, now, 'Bag created & QR assigned']
+        ) VALUES (?, ?, ?, NULL, ?, 'RECEIVE', ?, ?, ?, ?, ?)`,
+        [
+          newId(),
+          input.businessId,
+          bagId,
+          bagStatus,
+          input.userId,
+          input.deviceId,
+          now,
+          now,
+          bagStatus === 'In Stock' ? 'Bag created, QR assigned & added to stock' : 'Bag created & QR assigned',
+        ]
       );
 
       createdBags.push({
@@ -331,8 +344,69 @@ export function createBags(input: CreateBagsInput) {
         tare_weight_kg: spec.tareKg,
         cost_rate_per_kg: costRate,
         sale_price_per_kg: saleRate,
-        current_status: 'Generated',
+        current_status: bagStatus,
         packing_date: packingDate,
+      });
+    }
+
+    // Automatically reflect new bag stock in Inventory Ledger & Dashboard
+    if (input.sourceType === 'OPENING') {
+      const effectiveUnitCost = costRate > 0 ? costRate : saleRate;
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'OPENING',
+        productId: prod.id,
+        varietyId: input.varietyId ?? prod.variety_id ?? null,
+        gradeId: input.gradeId ?? prod.grade_id ?? null,
+        bagId: createdBags.length === 1 ? createdBags[0].id : null,
+        warehouseId: input.warehouseId,
+        locationId: input.locationId ?? null,
+        qtyKg: totalNewWeightKg,
+        unitCost: effectiveUnitCost,
+        sourceDocType: 'BAG_CREATE',
+        sourceDocId: createdBags[0]?.id || newId(),
+        sourceDocNumber: createdBags[0]?.bag_number,
+        note: `Created ${createdBags.length} direct stock bag(s) (${totalNewWeightKg.toFixed(2)} kg)`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: input.isDemo ?? 0,
+      });
+    } else if (lot && (prod.id !== lot.product_id || input.warehouseId !== lot.warehouse_id)) {
+      // If bagging a lot into a different packed product or godown, move stock cleanly without double-counting
+      const transferCost = costRate > 0 ? costRate : lot.landed_cost_per_kg || 0;
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'TRANSFER_OUT',
+        productId: lot.product_id,
+        lotId: lot.id,
+        warehouseId: lot.warehouse_id,
+        qtyKg: -totalNewWeightKg,
+        unitCost: transferCost,
+        sourceDocType: 'BAG_CREATE',
+        sourceDocId: createdBags[0]?.id || lot.id,
+        sourceDocNumber: lot.lot_number,
+        note: `Packed into ${createdBags.length} bag(s)`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: input.isDemo ?? 0,
+      });
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'TRANSFER_IN',
+        productId: prod.id,
+        lotId: lot.id,
+        bagId: createdBags.length === 1 ? createdBags[0].id : null,
+        warehouseId: input.warehouseId,
+        locationId: input.locationId ?? null,
+        qtyKg: totalNewWeightKg,
+        unitCost: transferCost,
+        sourceDocType: 'BAG_CREATE',
+        sourceDocId: createdBags[0]?.id || lot.id,
+        sourceDocNumber: createdBags[0]?.bag_number,
+        note: `Bagged stock added from ${lot.lot_number}`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: input.isDemo ?? 0,
       });
     }
 

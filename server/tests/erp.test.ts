@@ -163,7 +163,8 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
       assert.ok(!tok.includes('23') && !tok.includes(suppliers[0].name));
     }
 
-    // Creating bags with free-text productName and salePricePerKg works and stores rate per kg
+    // Creating bags with free-text productName, salePricePerKg & initialStatus='In Stock' updates Stock & Dashboard immediately
+    const dashBefore = (await api('/dashboard', {}, adminToken)).json;
     const textBagRes = await api('/bags/bulk', {
       method: 'POST',
       body: JSON.stringify({
@@ -171,14 +172,21 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
         productName: 'Custom Steam Rice',
         warehouseId: wh.id,
         salePricePerKg: 58,
+        costRatePerKg: 58,
+        initialStatus: 'In Stock',
         mode: 'FIXED',
-        count: 1,
+        count: 2,
         fixedNetWeightKg: 25,
       }),
     }, adminToken);
     assert.equal(textBagRes.status, 201);
-    assert.equal(textBagRes.json.length, 1);
+    assert.equal(textBagRes.json.length, 2);
     assert.equal(textBagRes.json[0].sale_price_per_kg, 58);
+    assert.equal(textBagRes.json[0].current_status, 'In Stock');
+
+    const dashAfter = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(dashAfter.available_bag_count - dashBefore.available_bag_count, 2);
+    assert.equal(Number((dashAfter.current_stock_kg - dashBefore.current_stock_kg).toFixed(2)), 50);
   });
 
   await t.test('5. Print job audit log + QR scan + RBAC cost hiding + Seal & duplicate-seal prevention', async () => {

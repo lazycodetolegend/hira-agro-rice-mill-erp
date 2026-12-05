@@ -16,7 +16,7 @@ export function BagsPage({
   onPrintBags: (bags: any[]) => void;
 }) {
   const { hasPerm } = useAuth();
-  const { isOnline, snapshot, queueOfflineOp } = useSync();
+  const { isOnline, snapshot, queueOfflineOp, refreshSnapshot } = useSync();
 
   const [bags, setBags] = useState<any[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -38,6 +38,7 @@ export function BagsPage({
   const [ratePerKg, setRatePerKg] = useState(
     initialLot?.rate_per_kg !== undefined && initialLot?.rate_per_kg !== null ? String(initialLot.rate_per_kg) : ''
   );
+  const [addToStockNow, setAddToStockNow] = useState(true);
   const [mode, setMode] = useState<'FIXED' | 'VARIABLE'>('FIXED');
   const [count, setCount] = useState('10');
   const [fixedNetKg, setFixedNetKg] = useState('50');
@@ -107,6 +108,7 @@ export function BagsPage({
             warehouseId,
             salePricePerKg: parsedRate,
             costRatePerKg: sourceType === 'OPENING' && parsedRate !== undefined ? parsedRate : undefined,
+            initialStatus: addToStockNow ? 'In Stock' : 'Generated',
             mode,
             count: mode === 'FIXED' ? Number(count) : undefined,
             fixedNetWeightKg: mode === 'FIXED' ? Number(fixedNetKg) : undefined,
@@ -117,9 +119,10 @@ export function BagsPage({
                 : undefined,
           }),
         });
-        setMsg(`Created ${created.length} bags with unique QR codes.`);
+        setMsg(`Created ${created.length} bags with unique QR codes${addToStockNow ? ' and added directly to Stock & Dashboard' : ''}.`);
         setShowCreate(false);
         await loadData();
+        refreshSnapshot();
       } else {
         // Offline bulk bag creation with CSPRNG QR tokens!
         const bagCount = mode === 'FIXED' ? Number(count) : variableWeights.length;
@@ -149,7 +152,7 @@ export function BagsPage({
             sale_price_per_kg: parsedRate ?? 0,
             cost_rate_per_kg: parsedRate ?? 0,
             packing_date: now.slice(0, 10),
-            current_status: 'Generated',
+            current_status: addToStockNow ? 'In Stock' : 'Generated',
             sync_status: 'Local',
             created_at: now,
           };
@@ -164,6 +167,7 @@ export function BagsPage({
           warehouseId,
           salePricePerKg: parsedRate,
           costRatePerKg: sourceType === 'OPENING' && parsedRate !== undefined ? parsedRate : undefined,
+          initialStatus: addToStockNow ? 'In Stock' : 'Generated',
           mode,
           fixedTareWeightKg: Number(fixedTareKg),
           clientBags,
@@ -365,9 +369,20 @@ export function BagsPage({
             </div>
           )}
 
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowCreate(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Generate Bags & QR Tokens</button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs font-bold text-[#1B4D3E] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={addToStockNow}
+                onChange={(e) => setAddToStockNow(e.target.checked)}
+                className="w-4 h-4 accent-[#1B4D3E]"
+              />
+              <span>Automatically add created bags to Stock & Dashboard</span>
+            </label>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowCreate(false)} className="btn-secondary">Cancel</button>
+              <button type="submit" className="btn-primary">Generate Bags & QR Tokens</button>
+            </div>
           </div>
         </form>
       )}
