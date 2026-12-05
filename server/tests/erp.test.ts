@@ -188,6 +188,28 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     const dashAfter = (await api('/dashboard', {}, adminToken)).json;
     assert.equal(dashAfter.available_bag_count - dashBefore.available_bag_count, 2);
     assert.equal(Number((dashAfter.current_stock_kg - dashBefore.current_stock_kg).toFixed(2)), 50);
+
+    // Editing a bag updates weight, rate, warehouse, stock delta & audit event
+    const targetBag = textBagRes.json[0];
+    const whAlt = catalog.warehouses[1];
+    const editRes = await api(`/bags/${targetBag.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        productName: 'Edited Premium Rice',
+        warehouseId: whAlt?.id || wh.id,
+        netWeightKg: 35,
+        salePricePerKg: 62,
+        costRatePerKg: 62,
+        reason: 'Re-weighed bag',
+      }),
+    }, adminToken);
+    assert.equal(editRes.status, 200);
+    assert.equal(editRes.json.product_name, 'Edited Premium Rice');
+    assert.equal(editRes.json.net_weight_kg, 35);
+    assert.equal(editRes.json.sale_price_per_kg, 62);
+
+    const dashAfterEdit = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(Number((dashAfterEdit.current_stock_kg - dashAfter.current_stock_kg).toFixed(2)), 10);
   });
 
   await t.test('5. Print job audit log + QR scan + RBAC cost hiding + Seal & duplicate-seal prevention', async () => {

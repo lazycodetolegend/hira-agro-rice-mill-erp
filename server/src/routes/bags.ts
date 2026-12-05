@@ -5,6 +5,7 @@ import { PERMISSIONS } from '../middleware/rbac.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import {
   createBags,
+  updateBagDetails,
   getBagDetails,
   lookupQrToken,
   transitionBagStatus,
@@ -108,6 +109,29 @@ bagsRouter.get('/:id', requireAuth, requirePermission(PERMISSIONS.BAGS_VIEW), (r
     return;
   }
   res.json(bag);
+});
+
+bagsRouter.patch('/:id', requireAuth, requirePermission(PERMISSIONS.BAGS_CREATE), (req, res) => {
+  try {
+    const allowOverage =
+      Boolean(req.body.allowAuthorizedOverage) &&
+      (hasPermission(req.auth!, PERMISSIONS.LOTS_MANAGE) || hasPermission(req.auth!, PERMISSIONS.INVENTORY_ADJUST));
+
+    const updated = updateBagDetails(
+      {
+        ...req.body,
+        bagId: String(req.params.id),
+        allowAuthorizedOverage: allowOverage,
+        businessId: req.auth!.businessId,
+        userId: req.auth!.userId,
+        deviceId: req.auth!.deviceId,
+      },
+      req.auth!
+    );
+    res.json(sanitizeBagForAuth(updated, req.auth!));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 bagsRouter.post('/:id/transition', requireAuth, requirePermission(PERMISSIONS.BAGS_SCAN), (req, res) => {

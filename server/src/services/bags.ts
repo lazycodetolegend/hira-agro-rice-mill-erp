@@ -87,6 +87,58 @@ function generateUniqueQrToken(businessId: string): { tokenId: string; token: st
   throw new Error('Failed to generate unique QR token after retries.');
 }
 
+function resolveOrCreateProduct(
+  businessId: string,
+  userId: string,
+  productId?: string,
+  productName?: string
+): {
+  id: string;
+  variety_id: string | null;
+  grade_id: string | null;
+  default_sale_rate_per_kg: number;
+} {
+  let prod = productId
+    ? queryOne<{
+        id: string;
+        variety_id: string | null;
+        grade_id: string | null;
+        default_sale_rate_per_kg: number;
+      }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?', [
+        productId,
+        businessId,
+      ])
+    : undefined;
+
+  if (!prod && productName && productName.trim()) {
+    const cleanName = productName.trim();
+    prod = queryOne<{
+      id: string;
+      variety_id: string | null;
+      grade_id: string | null;
+      default_sale_rate_per_kg: number;
+    }>(
+      'SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)',
+      [businessId, cleanName]
+    );
+    if (!prod) {
+      const newProdId = newId();
+      const sku = `PRD-${Math.floor(1000 + Math.random() * 9000)}`;
+      const createdAt = nowIso();
+      execute(
+        `INSERT INTO products (
+          id, business_id, sku, name, material_type, default_unit, low_stock_threshold_kg,
+          default_sale_rate_per_kg, is_active, created_at, updated_at, created_by
+        ) VALUES (?, ?, ?, ?, 'RICE', 'kg', 500, 0, 1, ?, ?, ?)`,
+        [newProdId, businessId, sku, cleanName, createdAt, createdAt, userId]
+      );
+      prod = { id: newProdId, variety_id: null, grade_id: null, default_sale_rate_per_kg: 0 };
+    }
+  }
+  if (!prod) throw new Error('Product is required.');
+  return prod;
+}
+
 export function createBags(input: CreateBagsInput) {
   return withTransaction(() => {
     const biz = queryOne<{ bag_prefix: string }>(
@@ -95,44 +147,7 @@ export function createBags(input: CreateBagsInput) {
     );
     const prefix = biz?.bag_prefix || 'BAG';
 
-    let prod = input.productId
-      ? queryOne<{
-          id: string;
-          variety_id: string | null;
-          grade_id: string | null;
-          default_sale_rate_per_kg: number;
-        }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?', [
-          input.productId,
-          input.businessId,
-        ])
-      : undefined;
-
-    if (!prod && input.productName && input.productName.trim()) {
-      const cleanName = input.productName.trim();
-      prod = queryOne<{
-        id: string;
-        variety_id: string | null;
-        grade_id: string | null;
-        default_sale_rate_per_kg: number;
-      }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)', [
-        input.businessId,
-        cleanName,
-      ]);
-      if (!prod) {
-        const newProdId = newId();
-        const sku = `PRD-${Math.floor(1000 + Math.random() * 9000)}`;
-        const createdAt = nowIso();
-        execute(
-          `INSERT INTO products (
-            id, business_id, sku, name, material_type, default_unit, low_stock_threshold_kg,
-            default_sale_rate_per_kg, is_active, created_at, updated_at, created_by
-          ) VALUES (?, ?, ?, ?, 'RICE', 'kg', 500, 0, 1, ?, ?, ?)`,
-          [newProdId, input.businessId, sku, cleanName, createdAt, createdAt, input.userId]
-        );
-        prod = { id: newProdId, variety_id: null, grade_id: null, default_sale_rate_per_kg: 0 };
-      }
-    }
-    if (!prod) throw new Error('Product is required.');
+    const prod = resolveOrCreateProduct(input.businessId, input.userId, input.productId, input.productName);
 
     const wh = queryOne('SELECT id FROM warehouses WHERE id = ? AND business_id = ?', [
       input.warehouseId,
@@ -828,5 +843,234 @@ export function recordPrintJob(input: {
     });
 
     return { jobId, bagCount: input.bagIds.length, isReprint };
+  });
+}
+
+export interface UpdateBagInput {
+  businessId: string;
+  bagId: string;
+  productId?: string;
+  productName?: string;
+  warehouseId?: string;
+  netWeightKg?: number;
+  tareWeightKg?: number;
+  salePricePerKg?: number;
+  costRatePerKg?: number;
+  currentStatus?: BagStatus;
+  notes?: string | null;
+  reason?: string;
+  allowAuthorizedOverage?: boolean;
+  userId: string;
+  deviceId: string;
+}
+
+const EDITABLE_STATUSES: BagStatus[] = ['Generated', 'Printed', 'Sealed', 'In Stock', 'Damaged'];
+
+export function updateBagDetails(input: UpdateBagInput, auth?: AuthContext) {
+  return withTransaction(() => {
+    const bag = queryOne<any>('SELECT * FROM bags WHERE id = ? AND business_id = ?', [
+      input.bagId,
+      input.businessId,
+    ]);
+    if (!bag) throw new Error('Bag not found.');
+
+    if (['Sold', 'Delivered', 'Dispatched', 'Cancelled'].includes(bag.current_status)) {
+      throw new Error(`Cannot edit bag ${bag.bag_number} because its status is ${bag.current_status}.`);
+    }
+
+    const nextProd =
+      input.productId || input.productName?.trim()
+        ? resolveOrCreateProduct(input.businessId, input.userId, input.productId, input.productName)
+        : { id: bag.product_id, variety_id: bag.variety_id, grade_id: bag.grade_id, default_sale_rate_per_kg: 0 };
+
+    const nextWhId = input.warehouseId || bag.warehouse_id;
+    const wh = queryOne('SELECT id FROM warehouses WHERE id = ? AND business_id = ?', [nextWhId, input.businessId]);
+    if (!wh) throw new Error('Warehouse not found.');
+
+    const nextNet = input.netWeightKg !== undefined ? Number(Number(input.netWeightKg).toFixed(4)) : bag.net_weight_kg;
+    const nextTare = input.tareWeightKg !== undefined ? Number(Number(input.tareWeightKg).toFixed(4)) : bag.tare_weight_kg;
+    if (!(nextNet > 0) || nextTare < 0) {
+      throw new Error('Net weight must be positive and tare weight cannot be negative.');
+    }
+    const nextGross = Number((nextNet + nextTare).toFixed(4));
+
+    // Check lot overage cap if weight increased on a LOT-sourced bag
+    const weightDelta = Number((nextNet - bag.net_weight_kg).toFixed(4));
+    if (bag.source_type === 'LOT' && bag.lot_id && weightDelta > 0.01 && !input.allowAuthorizedOverage) {
+      const lot = getLotWithSummary(input.businessId, bag.lot_id);
+      if (lot && weightDelta > lot.summary.remaining_qty_kg + 0.01) {
+        throw new Error(
+          `Weight increase (+${weightDelta.toFixed(2)} kg) exceeds remaining available lot quantity (${lot.summary.remaining_qty_kg.toFixed(2)} kg).`
+        );
+      }
+    }
+
+    const canEditCost = !auth || hasPermission(auth, PERMISSIONS.BAGS_COST_VIEW) || hasPermission(auth, PERMISSIONS.LOTS_MANAGE);
+    const nextSaleRate =
+      input.salePricePerKg !== undefined ? Math.max(0, Number(input.salePricePerKg)) : bag.sale_price_per_kg;
+    const nextCostRate =
+      canEditCost && input.costRatePerKg !== undefined
+        ? Math.max(0, Number(input.costRatePerKg))
+        : bag.cost_rate_per_kg;
+    const nextCostValue = Number((nextNet * nextCostRate).toFixed(2));
+
+    let nextStatus = bag.current_status as BagStatus;
+    if (input.currentStatus && input.currentStatus !== bag.current_status) {
+      if (!EDITABLE_STATUSES.includes(input.currentStatus)) {
+        throw new Error(`Invalid editable status: ${input.currentStatus}`);
+      }
+      nextStatus = input.currentStatus;
+    }
+
+    const nextNotes = input.notes !== undefined ? input.notes : bag.notes;
+    const now = nowIso();
+
+    execute(
+      `UPDATE bags SET
+         product_id = ?, warehouse_id = ?,
+         net_weight_kg = ?, tare_weight_kg = ?, gross_weight_kg = ?,
+         sale_price_per_kg = ?, cost_rate_per_kg = ?, cost_value = ?,
+         current_status = ?, notes = ?, updated_at = ?, updated_by = ?
+       WHERE id = ? AND business_id = ?`,
+      [
+        nextProd.id,
+        nextWhId,
+        nextNet,
+        nextTare,
+        nextGross,
+        nextSaleRate,
+        nextCostRate,
+        nextCostValue,
+        nextStatus,
+        nextNotes,
+        now,
+        input.userId,
+        bag.id,
+        input.businessId,
+      ]
+    );
+
+    // Keep Inventory Ledger synchronized cleanly
+    const prodOrWhChanged = nextProd.id !== bag.product_id || nextWhId !== bag.warehouse_id;
+    const unitCost = nextCostRate > 0 ? nextCostRate : nextSaleRate;
+
+    if (prodOrWhChanged) {
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'TRANSFER_OUT',
+        productId: bag.product_id,
+        lotId: bag.lot_id,
+        batchId: bag.production_batch_id,
+        bagId: bag.id,
+        warehouseId: bag.warehouse_id,
+        qtyKg: -bag.net_weight_kg,
+        unitCost: bag.cost_rate_per_kg || unitCost,
+        sourceDocType: 'BAG_EDIT',
+        sourceDocId: bag.id,
+        sourceDocNumber: bag.bag_number,
+        note: input.reason || `Edited bag ${bag.bag_number} product/warehouse`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: bag.is_demo,
+      });
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'TRANSFER_IN',
+        productId: nextProd.id,
+        lotId: bag.lot_id,
+        batchId: bag.production_batch_id,
+        bagId: bag.id,
+        warehouseId: nextWhId,
+        qtyKg: nextNet,
+        unitCost,
+        sourceDocType: 'BAG_EDIT',
+        sourceDocId: bag.id,
+        sourceDocNumber: bag.bag_number,
+        note: input.reason || `Edited bag ${bag.bag_number} product/warehouse`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: bag.is_demo,
+      });
+    } else if (bag.source_type === 'OPENING' && Math.abs(weightDelta) > 0.0001) {
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'ADJUSTMENT',
+        productId: nextProd.id,
+        bagId: bag.id,
+        warehouseId: nextWhId,
+        qtyKg: weightDelta,
+        unitCost,
+        sourceDocType: 'BAG_EDIT',
+        sourceDocId: bag.id,
+        sourceDocNumber: bag.bag_number,
+        note: input.reason || `Edited bag ${bag.bag_number} weight (${bag.net_weight_kg} -> ${nextNet} kg)`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: bag.is_demo,
+      });
+    }
+
+    const changes: string[] = [];
+    if (nextProd.id !== bag.product_id) changes.push('product');
+    if (nextWhId !== bag.warehouse_id) changes.push('warehouse');
+    if (Math.abs(weightDelta) > 0.0001) changes.push(`${bag.net_weight_kg}kg->${nextNet}kg`);
+    if (nextSaleRate !== bag.sale_price_per_kg) changes.push(`rate ₹${nextSaleRate}/kg`);
+    if (nextStatus !== bag.current_status) changes.push(`${bag.current_status}->${nextStatus}`);
+
+    execute(
+      `INSERT INTO bag_events (
+        id, business_id, bag_id, previous_status, new_status, scan_mode,
+        user_id, device_id, occurred_at, synced_at, reason, note
+      ) VALUES (?, ?, ?, ?, ?, 'AUDIT', ?, ?, ?, ?, ?, ?)`,
+      [
+        newId(),
+        input.businessId,
+        bag.id,
+        bag.current_status,
+        nextStatus,
+        input.userId,
+        input.deviceId,
+        now,
+        now,
+        input.reason || 'Bag details edited',
+        changes.length ? `Edited: ${changes.join(', ')}` : 'Details updated',
+      ]
+    );
+
+    recordAudit({
+      businessId: input.businessId,
+      userId: input.userId,
+      deviceId: input.deviceId,
+      action: 'BAG_UPDATED',
+      entityType: 'bag',
+      entityId: bag.id,
+      summary: `Edited bag ${bag.bag_number}: ${changes.join(', ') || 'notes updated'}`,
+      before: {
+        product_id: bag.product_id,
+        warehouse_id: bag.warehouse_id,
+        net_weight_kg: bag.net_weight_kg,
+        sale_price_per_kg: bag.sale_price_per_kg,
+        status: bag.current_status,
+      },
+      after: {
+        product_id: nextProd.id,
+        warehouse_id: nextWhId,
+        net_weight_kg: nextNet,
+        sale_price_per_kg: nextSaleRate,
+        status: nextStatus,
+      },
+    });
+
+    return queryOne<any>(
+      `SELECT b.*, p.name AS product_name, p.sku AS product_sku, p.material_type,
+              w.name AS warehouse_name, l.lot_number, pb.batch_number AS production_batch_number
+       FROM bags b
+       JOIN products p ON p.id = b.product_id
+       JOIN warehouses w ON w.id = b.warehouse_id
+       LEFT JOIN inbound_lots l ON l.id = b.lot_id
+       LEFT JOIN production_batches pb ON pb.id = b.production_batch_id
+       WHERE b.id = ?`,
+      [bag.id]
+    );
   });
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { PackagePlus, Printer, QrCode, Eye, Calculator } from 'lucide-react';
-import { apiFetch, safeRandomUUID } from '../api/client';
+import { PackagePlus, Printer, QrCode, Eye, Calculator, Pencil } from 'lucide-react';
+import { apiFetch, isNetworkError, safeRandomUUID } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import { generateClientQrToken, listOfflineBags, putOfflineBag } from '../offline/db';
@@ -24,6 +24,15 @@ export function BagsPage({
   const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(Boolean(initialLot));
   const [detailBag, setDetailBag] = useState<any | null>(null);
+  const [editBag, setEditBag] = useState<any | null>(null);
+  const [editProductName, setEditProductName] = useState('');
+  const [editWarehouseId, setEditWarehouseId] = useState('');
+  const [editNetKg, setEditNetKg] = useState('');
+  const [editTareKg, setEditTareKg] = useState('');
+  const [editRatePerKg, setEditRatePerKg] = useState('');
+  const [editStatus, setEditStatus] = useState('In Stock');
+  const [editNotes, setEditNotes] = useState('');
+  const [editReason, setEditReason] = useState('');
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
 
@@ -199,6 +208,104 @@ export function BagsPage({
       }
     }
     setDetailBag(bag);
+  };
+
+  const openEditBag = (bag: any) => {
+    setError('');
+    setEditBag(bag);
+    setEditProductName(bag.product_name || '');
+    setEditWarehouseId(bag.warehouse_id || catalog.warehouses[0]?.id || '');
+    setEditNetKg(String(bag.net_weight_kg ?? ''));
+    setEditTareKg(String(bag.tare_weight_kg ?? '0.2'));
+    const rate = bag.sale_price_per_kg || bag.cost_rate_per_kg || '';
+    setEditRatePerKg(rate ? String(rate) : '');
+    setEditStatus(bag.current_status || 'In Stock');
+    setEditNotes(bag.notes || '');
+    setEditReason('');
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBag) return;
+    setError('');
+    setMsg('');
+
+    const trimmedProd = editProductName.trim();
+    if (!trimmedProd) {
+      setError('Product name is required.');
+      return;
+    }
+    const netNum = Number(editNetKg);
+    const tareNum = Number(editTareKg || 0);
+    if (!(netNum > 0) || tareNum < 0) {
+      setError('Net weight must be positive and tare weight cannot be negative.');
+      return;
+    }
+    const parsedRate = editRatePerKg.trim() !== '' ? Number(editRatePerKg) : undefined;
+    if (parsedRate !== undefined && (Number.isNaN(parsedRate) || parsedRate < 0)) {
+      setError('Rate per kg must be zero or positive.');
+      return;
+    }
+
+    const matchedProd = catalog.products.find(
+      (p: any) => p.name.trim().toLowerCase() === trimmedProd.toLowerCase()
+    );
+    const payload = {
+      productId: matchedProd?.id,
+      productName: trimmedProd,
+      warehouseId: editWarehouseId,
+      netWeightKg: netNum,
+      tareWeightKg: tareNum,
+      salePricePerKg: parsedRate,
+      costRatePerKg: editBag.source_type === 'OPENING' && parsedRate !== undefined ? parsedRate : undefined,
+      currentStatus: editStatus,
+      notes: editNotes.trim() || null,
+      reason: editReason.trim() || undefined,
+    };
+
+    const saveOfflineEdit = async () => {
+      const wh = catalog.warehouses.find((w: any) => w.id === editWarehouseId);
+      const updatedLocal = {
+        ...editBag,
+        product_id: matchedProd?.id || editBag.product_id,
+        product_name: trimmedProd,
+        warehouse_id: editWarehouseId,
+        warehouse_name: wh?.name || editBag.warehouse_name,
+        net_weight_kg: netNum,
+        tare_weight_kg: tareNum,
+        gross_weight_kg: Number((netNum + tareNum).toFixed(4)),
+        sale_price_per_kg: parsedRate ?? editBag.sale_price_per_kg ?? 0,
+        current_status: editStatus,
+        notes: editNotes.trim() || null,
+        sync_status: 'Local',
+      };
+      await putOfflineBag(updatedLocal);
+      await queueOfflineOp('BAG_UPDATE', 'UPDATE_BAG_OFFLINE', { bagId: editBag.id, ...payload });
+      setBags((prev) => prev.map((b) => (b.id === editBag.id ? updatedLocal : b)));
+      setMsg(`Saved offline edit for bag ${editBag.bag_number}. Will sync when online.`);
+      setEditBag(null);
+    };
+
+    try {
+      if (isOnline && !String(editBag.id).startsWith('offline-')) {
+        const updated = await apiFetch(`/bags/${editBag.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        setMsg(`Updated bag ${updated.bag_number} cleanly.`);
+        setEditBag(null);
+        await loadData();
+        refreshSnapshot();
+      } else {
+        await saveOfflineEdit();
+      }
+    } catch (err: any) {
+      if (isNetworkError(err)) {
+        await saveOfflineEdit();
+      } else {
+        setError(err.message);
+      }
+    }
   };
 
   const selectedBags = bags.filter((b) => selectedIds.has(b.id));
@@ -479,9 +586,16 @@ export function BagsPage({
                   <span className="inline-flex items-center gap-1"><QrCode className="w-3.5 h-3.5" /> {b.qr_token.slice(0, 12)}…</span>
                 </td>
                 <td className="p-3">
-                  <button onClick={() => openBagDetail(b)} className="btn-secondary !min-h-[34px] !py-1 !px-2.5 text-xs">
-                    <Eye className="w-3.5 h-3.5" /> View
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button onClick={() => openBagDetail(b)} className="btn-secondary !min-h-[34px] !py-1 !px-2.5 text-xs">
+                      <Eye className="w-3.5 h-3.5" /> View
+                    </button>
+                    {hasPerm('bags.create') && !['Sold', 'Delivered', 'Dispatched', 'Cancelled'].includes(b.current_status) && (
+                      <button onClick={() => openEditBag(b)} className="btn-secondary !min-h-[34px] !py-1 !px-2.5 text-xs text-[#1B4D3E]">
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -527,6 +641,11 @@ export function BagsPage({
               </div>
             )}
             <div className="flex justify-end gap-2">
+              {hasPerm('bags.create') && !['Sold', 'Delivered', 'Dispatched', 'Cancelled'].includes(detailBag.current_status) && (
+                <button onClick={() => { const b = detailBag; setDetailBag(null); openEditBag(b); }} className="btn-secondary">
+                  <Pencil className="w-4 h-4" /> Edit Bag
+                </button>
+              )}
               {hasPerm('bags.print') && (
                 <button onClick={() => { onPrintBags([detailBag]); setDetailBag(null); }} className="btn-amber">
                   <Printer className="w-4 h-4" /> Print Label
@@ -535,6 +654,74 @@ export function BagsPage({
               <button onClick={() => setDetailBag(null)} className="btn-secondary">Close</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Bag Modal */}
+      {editBag && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEdit} className="bg-white rounded-2xl max-w-lg w-full p-5 max-h-[90vh] overflow-y-auto space-y-4">
+            <div className="flex justify-between items-center border-b border-stone-200 pb-2">
+              <div>
+                <h3 className="text-lg font-bold text-[#1B4D3E]">Edit Bag {editBag.bag_number}</h3>
+                <div className="text-xs text-stone-500">Changes update Stock Ledger & QR details cleanly.</div>
+              </div>
+              <StatusBadge status={editBag.current_status} />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-stone-600">Product *</label>
+                <input
+                  type="text"
+                  value={editProductName}
+                  onChange={(e) => setEditProductName(e.target.value)}
+                  list="bag-products-list"
+                  className="input-field"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Warehouse *</label>
+                <select value={editWarehouseId} onChange={(e) => setEditWarehouseId(e.target.value)} className="input-field" required>
+                  {catalog.warehouses.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Net Weight (kg) *</label>
+                <input type="number" step="0.01" min="0.01" value={editNetKg} onChange={(e) => setEditNetKg(e.target.value)} className="input-field" required />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Tare Weight (kg)</label>
+                <input type="number" step="0.01" min="0" value={editTareKg} onChange={(e) => setEditTareKg(e.target.value)} className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Rate per kg (₹)</label>
+                <input type="number" step="0.01" min="0" value={editRatePerKg} onChange={(e) => setEditRatePerKg(e.target.value)} placeholder="e.g. 52" className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Status</label>
+                <select value={editStatus} onChange={(e) => setEditStatus(e.target.value)} className="input-field">
+                  {['Generated', 'Printed', 'Sealed', 'In Stock', 'Damaged'].map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold text-stone-600">Notes</label>
+                <input type="text" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} placeholder="Optional bag note" className="input-field" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold text-stone-600">Edit Reason (Audit Trail)</label>
+                <input type="text" value={editReason} onChange={(e) => setEditReason(e.target.value)} placeholder="e.g. Re-weighed after stitching" className="input-field" />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditBag(null)} className="btn-secondary">Cancel</button>
+              <button type="submit" className="btn-primary">Save Changes</button>
+            </div>
+          </form>
         </div>
       )}
 

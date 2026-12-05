@@ -8,6 +8,7 @@ export interface OutboxOp {
   entityType:
     | 'LOT_DRAFT'
     | 'BAGS_CREATE'
+    | 'BAG_UPDATE'
     | 'BAG_TRANSITION'
     | 'STOCK_COUNT'
     | 'PRODUCTION_DRAFT'
