@@ -33,6 +33,7 @@ export function BagsPage({
   const [sourceType, setSourceType] = useState<'LOT' | 'PRODUCTION' | 'OPENING'>(initialLot ? 'LOT' : 'LOT');
   const [lotId, setLotId] = useState(initialLot?.id || '');
   const [productId, setProductId] = useState(initialLot?.product_id || '');
+  const [productName, setProductName] = useState(initialLot?.product_name || '');
   const [warehouseId, setWarehouseId] = useState(initialLot?.warehouse_id || '');
   const [mode, setMode] = useState<'FIXED' | 'VARIABLE'>('FIXED');
   const [count, setCount] = useState('10');
@@ -56,6 +57,7 @@ export function BagsPage({
       setCatalog(cat);
       if (!lotId && lList.length) setLotId(lList[0].id);
       if (!productId && cat.products.length) setProductId(cat.products[0].id);
+      if (!productName && cat.products.length) setProductName(lList[0]?.product_name || cat.products[0].name);
       if (!warehouseId && cat.warehouses.length) setWarehouseId(cat.warehouses[0].id);
     } else {
       const offBags = await listOfflineBags();
@@ -63,6 +65,9 @@ export function BagsPage({
       if (snapshot) {
         setLots(snapshot.lots || []);
         setCatalog({ products: snapshot.products || [], warehouses: snapshot.warehouses || [] });
+        if (!productName && snapshot.products?.length) {
+          setProductName(snapshot.products[0].name);
+        }
       }
     }
   };
@@ -76,6 +81,12 @@ export function BagsPage({
     setError('');
     setMsg('');
 
+    const trimmedProductName = productName.trim();
+    const matchedProduct = catalog.products.find(
+      (p: any) => p.name.trim().toLowerCase() === trimmedProductName.toLowerCase()
+    );
+    const resolvedProductId = matchedProduct ? matchedProduct.id : undefined;
+
     try {
       if (isOnline) {
         const created = await apiFetch<any[]>('/bags/bulk', {
@@ -83,7 +94,8 @@ export function BagsPage({
           body: JSON.stringify({
             sourceType,
             lotId: sourceType === 'LOT' ? lotId : null,
-            productId,
+            productId: resolvedProductId,
+            productName: trimmedProductName,
             warehouseId,
             mode,
             count: mode === 'FIXED' ? Number(count) : undefined,
@@ -101,7 +113,7 @@ export function BagsPage({
       } else {
         // Offline bulk bag creation with CSPRNG QR tokens!
         const bagCount = mode === 'FIXED' ? Number(count) : variableWeights.length;
-        const prod = catalog.products.find((p: any) => p.id === productId);
+        const prod = matchedProduct;
         const wh = catalog.warehouses.find((w: any) => w.id === warehouseId);
         const now = new Date().toISOString();
         const clientBags: any[] = [];
@@ -117,8 +129,8 @@ export function BagsPage({
             qr_token: qrToken,
             source_type: sourceType,
             lot_id: sourceType === 'LOT' ? lotId : null,
-            product_id: productId,
-            product_name: prod?.name || 'Rice/Paddy',
+            product_id: resolvedProductId || `offline-prod-${trimmedProductName}`,
+            product_name: prod?.name || trimmedProductName || 'Rice/Paddy',
             warehouse_id: warehouseId,
             warehouse_name: wh?.name || 'Godown',
             net_weight_kg: net,
@@ -135,7 +147,8 @@ export function BagsPage({
         await queueOfflineOp('BAGS_CREATE', 'BULK_CREATE_OFFLINE', {
           sourceType,
           lotId: sourceType === 'LOT' ? lotId : null,
-          productId,
+          productId: resolvedProductId,
+          productName: trimmedProductName,
           warehouseId,
           mode,
           fixedTareWeightKg: Number(fixedTareKg),
@@ -217,6 +230,7 @@ export function BagsPage({
                     const found = lots.find((l) => l.id === e.target.value);
                     if (found) {
                       setProductId(found.product_id);
+                      if (found.product_name) setProductName(found.product_name);
                       setWarehouseId(found.warehouse_id);
                     }
                   }}
@@ -233,9 +247,20 @@ export function BagsPage({
             )}
             <div>
               <label className="text-xs font-bold text-stone-600">Product *</label>
-              <select value={productId} onChange={(e) => setProductId(e.target.value)} className="input-field" required>
-                {catalog.products.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
+              <input
+                type="text"
+                value={productName}
+                onChange={(e) => setProductName(e.target.value)}
+                list="bag-products-list"
+                placeholder="Type product name"
+                className="input-field"
+                required
+              />
+              <datalist id="bag-products-list">
+                {catalog.products.map((p: any) => (
+                  <option key={p.id} value={p.name} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label className="text-xs font-bold text-stone-600">Warehouse *</label>

@@ -162,6 +162,21 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
       assert.ok(tok.startsWith('RM1-'));
       assert.ok(!tok.includes('23') && !tok.includes(suppliers[0].name));
     }
+
+    // Creating bags with free-text productName (without productId) works and registers/links the product cleanly
+    const textBagRes = await api('/bags/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceType: 'OPENING',
+        productName: 'Custom Steam Rice',
+        warehouseId: wh.id,
+        mode: 'FIXED',
+        count: 1,
+        fixedNetWeightKg: 25,
+      }),
+    }, adminToken);
+    assert.equal(textBagRes.status, 201);
+    assert.equal(textBagRes.json.length, 1);
   });
 
   await t.test('5. Print job audit log + QR scan + RBAC cost hiding + Seal & duplicate-seal prevention', async () => {

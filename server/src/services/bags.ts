@@ -42,7 +42,8 @@ export interface CreateBagsInput {
   sourceType: 'LOT' | 'PRODUCTION' | 'OPENING';
   lotId?: string | null;
   productionBatchId?: string | null;
-  productId: string;
+  productId?: string;
+  productName?: string;
   varietyId?: string | null;
   gradeId?: string | null;
   brand?: string;
@@ -93,16 +94,44 @@ export function createBags(input: CreateBagsInput) {
     );
     const prefix = biz?.bag_prefix || 'BAG';
 
-    const prod = queryOne<{
-      id: string;
-      variety_id: string | null;
-      grade_id: string | null;
-      default_sale_rate_per_kg: number;
-    }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?', [
-      input.productId,
-      input.businessId,
-    ]);
-    if (!prod) throw new Error('Product not found.');
+    let prod = input.productId
+      ? queryOne<{
+          id: string;
+          variety_id: string | null;
+          grade_id: string | null;
+          default_sale_rate_per_kg: number;
+        }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?', [
+          input.productId,
+          input.businessId,
+        ])
+      : undefined;
+
+    if (!prod && input.productName && input.productName.trim()) {
+      const cleanName = input.productName.trim();
+      prod = queryOne<{
+        id: string;
+        variety_id: string | null;
+        grade_id: string | null;
+        default_sale_rate_per_kg: number;
+      }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)', [
+        input.businessId,
+        cleanName,
+      ]);
+      if (!prod) {
+        const newProdId = newId();
+        const sku = `PRD-${Math.floor(1000 + Math.random() * 9000)}`;
+        const createdAt = nowIso();
+        execute(
+          `INSERT INTO products (
+            id, business_id, sku, name, material_type, default_unit, low_stock_threshold_kg,
+            default_sale_rate_per_kg, is_active, created_at, updated_at, created_by
+          ) VALUES (?, ?, ?, ?, 'RICE', 'kg', 500, 0, 1, ?, ?, ?)`,
+          [newProdId, input.businessId, sku, cleanName, createdAt, createdAt, input.userId]
+        );
+        prod = { id: newProdId, variety_id: null, grade_id: null, default_sale_rate_per_kg: 0 };
+      }
+    }
+    if (!prod) throw new Error('Product is required.');
 
     const wh = queryOne('SELECT id FROM warehouses WHERE id = ? AND business_id = ?', [
       input.warehouseId,
@@ -258,7 +287,7 @@ export function createBags(input: CreateBagsInput) {
           input.lotId ?? null,
           input.productionBatchId ?? null,
           lot ? lot.supplier_id : null,
-          input.productId,
+          prod.id,
           input.varietyId ?? prod.variety_id ?? null,
           input.gradeId ?? prod.grade_id ?? null,
           input.brand ?? null,
@@ -319,7 +348,7 @@ export function createBags(input: CreateBagsInput) {
       deviceId: input.deviceId,
       action: 'BAGS_BULK_CREATED',
       entityType: 'bag',
-      entityId: createdBags[0]?.id || input.lotId || input.productId,
+      entityId: createdBags[0]?.id || input.lotId || prod.id,
       summary: `Created ${createdBags.length} bags (${totalNewWeightKg.toFixed(2)} kg)`,
       after: { count: createdBags.length, totalNewWeightKg, lotId: input.lotId },
     });
