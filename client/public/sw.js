@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ricemill-erp-v21';
+const CACHE_NAME = 'ricemill-erp-v22';
 const CORE_SHELL = [
   '/',
   '/index.html',

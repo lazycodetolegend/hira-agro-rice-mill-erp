@@ -9,7 +9,7 @@ import {
   createPurchaseDocument,
   createExpenseOrIncome,
   createPaymentOrReceipt,
-  sellScannedBag,
+  sellScannedBags,
 } from './commercial.js';
 import { hasPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../middleware/rbac.js';
@@ -27,6 +27,7 @@ export interface OfflineOperation {
     | 'PRODUCTION_DRAFT'
     | 'SALE_DRAFT'
     | 'SCAN_SELL'
+    | 'SCAN_SELL_BATCH'
     | 'PURCHASE_DRAFT'
     | 'EXPENSE_DRAFT'
     | 'PAYMENT_DRAFT';
@@ -44,6 +45,7 @@ const SYNC_REQUIRED_PERMISSION: Record<OfflineOperation['entityType'], string> =
   PRODUCTION_DRAFT: PERMISSIONS.PRODUCTION_MANAGE,
   SALE_DRAFT: PERMISSIONS.SALES_MANAGE,
   SCAN_SELL: PERMISSIONS.SALES_MANAGE,
+  SCAN_SELL_BATCH: PERMISSIONS.SALES_MANAGE,
   PURCHASE_DRAFT: PERMISSIONS.PURCHASES_MANAGE,
   EXPENSE_DRAFT: PERMISSIONS.EXPENSES_MANAGE,
   PAYMENT_DRAFT: PERMISSIONS.PAYMENTS_MANAGE,
@@ -209,8 +211,8 @@ export function processSyncPush(ops: OfflineOperation[], auth: AuthContext) {
           userId: auth.userId,
           deviceId: auth.deviceId,
         });
-      } else if (op.entityType === 'SCAN_SELL') {
-        appliedResult = sellScannedBag(
+      } else if (op.entityType === 'SCAN_SELL' || op.entityType === 'SCAN_SELL_BATCH') {
+        appliedResult = sellScannedBags(
           {
             ...op.payload,
             businessId: auth.businessId,

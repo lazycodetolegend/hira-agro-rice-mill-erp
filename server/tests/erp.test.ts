@@ -1027,6 +1027,59 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     const dashRestored = (await api('/dashboard', {}, adminToken)).json;
     assert.equal(Number((dashRestored.current_stock_kg - dashDmg.current_stock_kg).toFixed(2)), 50);
     assert.equal(dashRestored.available_bag_count, dash1.available_bag_count);
+
+    // 3) Scan-to-Bill Batch: search by product name, scan 2 bags into ONE combined bill, verify Sales + Dashboard!
+    const byProd = await api('/bags?search=QR%20Scan%20Test', {}, adminToken);
+    assert.equal(byProd.status, 200);
+    assert.ok(byProd.json.length >= 2);
+
+    const extraBagRes = await api('/bags/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceType: 'OPENING',
+        productName: 'Old Kolam',
+        warehouseId: wh.id,
+        salePricePerKg: 70,
+        costRatePerKg: 55,
+        initialStatus: 'In Stock',
+        mode: 'FIXED',
+        count: 1,
+        fixedNetWeightKg: 18,
+      }),
+    }, adminToken);
+    assert.equal(extraBagRes.status, 201);
+    const bagKolam = extraBagRes.json[0];
+
+    // Duplicate bag inside sell-batch must fail cleanly
+    const dupBatch = await api('/bags/sell-batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [{ bagId: bagUndo.id, ratePerKg: 60 }, { bagId: bagUndo.id, ratePerKg: 60 }],
+      }),
+    }, adminToken);
+    assert.equal(dupBatch.status, 400);
+
+    // Sell both bagUndo (50kg * 60 = 3000) + bagKolam (18kg * 70 = 1260) on ONE single Sales Invoice (₹4260)
+    const batchRes = await api('/bags/sell-batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerName: 'Multi Bag Buyer',
+        billType: 'SUPPLY_ONLY',
+        items: [
+          { bagId: bagUndo.id, ratePerKg: 60 },
+          { bagId: bagKolam.id, ratePerKg: 70 },
+        ],
+      }),
+    }, adminToken);
+    assert.equal(batchRes.status, 201);
+    assert.equal(batchRes.json.sale.lines.length, 2);
+    assert.equal(batchRes.json.sale.total_amount, 4260);
+    assert.equal(batchRes.json.bags.length, 2);
+    assert.ok(batchRes.json.bags.every((b: any) => b.current_status === 'Sold'));
+
+    const dashAfterBatch = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(dashAfterBatch.available_bag_count, dashRestored.available_bag_count - 1); // +1 created (bagKolam) - 2 sold = -1 net
+    assert.equal(Number((dashRestored.current_stock_kg - dashAfterBatch.current_stock_kg).toFixed(2)), 50); // +18 - 68 = -50 net
   });
 
   server.close();

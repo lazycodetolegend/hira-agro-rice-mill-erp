@@ -12,7 +12,7 @@ import {
   recordPrintJob,
   sanitizeBagForAuth,
 } from '../services/bags.js';
-import { sellScannedBag } from '../services/commercial.js';
+import { sellScannedBags } from '../services/commercial.js';
 
 export const bagsRouter = Router();
 const qrLookupLimiter = createRateLimiter('qr-lookup', 180, 60_000);
@@ -165,9 +165,41 @@ bagsRouter.post('/:id/transition', requireAuth, requirePermission(PERMISSIONS.BA
   }
 });
 
+bagsRouter.post('/sell-batch', requireAuth, requirePermission(PERMISSIONS.SALES_MANAGE), (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.items)
+      ? req.body.items.map((it: any) => ({
+          bagId: String(it.bagId || ''),
+          ratePerKg: it.ratePerKg !== undefined && it.ratePerKg !== '' ? Number(it.ratePerKg) : undefined,
+        }))
+      : [];
+    const result = sellScannedBags(
+      {
+        businessId: req.auth!.businessId,
+        items,
+        customerId: req.body?.customerId || null,
+        customerName: req.body?.customerName,
+        customerPhone: req.body?.customerPhone,
+        billType: req.body?.billType === 'GST' ? 'GST' : 'SUPPLY_ONLY',
+        taxId: req.body?.taxId || null,
+        note: req.body?.note,
+        userId: req.auth!.userId,
+        deviceId: req.auth!.deviceId,
+      },
+      req.auth!
+    );
+    res.status(201).json({
+      sale: result.sale,
+      bags: (result.bags || []).map((b: any) => sanitizeBagForAuth(b, req.auth!)),
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 bagsRouter.post('/:id/sell', requireAuth, requirePermission(PERMISSIONS.SALES_MANAGE), (req, res) => {
   try {
-    const result = sellScannedBag(
+    const result = sellScannedBags(
       {
         businessId: req.auth!.businessId,
         bagId: String(req.params.id),

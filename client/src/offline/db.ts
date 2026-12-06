@@ -14,6 +14,7 @@ export interface OutboxOp {
     | 'PRODUCTION_DRAFT'
     | 'SALE_DRAFT'
     | 'SCAN_SELL'
+    | 'SCAN_SELL_BATCH'
     | 'PURCHASE_DRAFT'
     | 'EXPENSE_DRAFT'
     | 'PAYMENT_DRAFT';

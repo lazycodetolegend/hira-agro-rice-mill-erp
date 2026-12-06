@@ -1123,10 +1123,11 @@ export function createPaymentOrReceipt(input: {
   });
 }
 
-export function sellScannedBag(
+export function sellScannedBags(
   input: {
     businessId: string;
-    bagId: string;
+    bagId?: string;
+    items?: Array<{ bagId: string; ratePerKg?: number }>;
     customerId?: string | null;
     customerName?: string;
     customerPhone?: string;
@@ -1140,13 +1141,23 @@ export function sellScannedBag(
   auth?: import('../middleware/auth.js').AuthContext
 ) {
   return withTransaction(() => {
-    const bag = queryOne<any>('SELECT * FROM bags WHERE id = ? AND business_id = ?', [
-      input.bagId,
-      input.businessId,
-    ]);
-    if (!bag) throw new Error('Bag not found.');
-    if (['Cancelled', 'Damaged', 'Sold', 'Delivered', 'Rejected'].includes(bag.current_status)) {
-      throw new Error(`Bag ${bag.bag_number} cannot be sold because its status is ${bag.current_status}.`);
+    const rawItems =
+      Array.isArray(input.items) && input.items.length > 0
+        ? input.items
+        : input.bagId
+          ? [{ bagId: input.bagId, ratePerKg: input.ratePerKg }]
+          : [];
+    if (rawItems.length === 0) {
+      throw new Error('At least one scanned bag is required to generate a bill.');
+    }
+
+    const seenBagIds = new Set<string>();
+    for (const item of rawItems) {
+      if (!item.bagId) throw new Error('Invalid bag entry in scanned bill list.');
+      if (seenBagIds.has(item.bagId)) {
+        throw new Error('Duplicate bag in scanned bill list.');
+      }
+      seenBagIds.add(item.bagId);
     }
 
     let resolvedCustomerId = input.customerId || '';
@@ -1178,19 +1189,46 @@ export function sellScannedBag(
       }
     }
 
-    const prod = queryOne<{ default_sale_rate_per_kg: number; default_tax_id: string | null }>(
-      'SELECT default_sale_rate_per_kg, default_tax_id FROM products WHERE id = ?',
-      [bag.product_id]
-    );
-    const ratePerKg = Number(
-      input.ratePerKg ?? (bag.sale_price_per_kg || bag.cost_rate_per_kg || prod?.default_sale_rate_per_kg || 0)
-    );
-    if (Number.isNaN(ratePerKg) || ratePerKg < 0) {
-      throw new Error('Sale rate per kg must be zero or positive.');
-    }
-
     const billType = input.billType || 'SUPPLY_ONLY';
-    const taxId = billType === 'GST' ? (input.taxId || prod?.default_tax_id || null) : null;
+    const bagNumbers: string[] = [];
+    let isDemoFlag = 0;
+
+    const lines = rawItems.map((item) => {
+      const bag = queryOne<any>(
+        `SELECT b.*, p.name AS product_name, p.default_sale_rate_per_kg, p.default_tax_id
+         FROM bags b
+         JOIN products p ON p.id = b.product_id
+         WHERE b.id = ? AND b.business_id = ?`,
+        [item.bagId, input.businessId]
+      );
+      if (!bag) throw new Error('Bag not found.');
+      if (['Cancelled', 'Damaged', 'Sold', 'Delivered', 'Rejected'].includes(bag.current_status)) {
+        throw new Error(`Bag ${bag.bag_number} cannot be sold because its status is ${bag.current_status}.`);
+      }
+
+      const ratePerKg = Number(
+        item.ratePerKg ??
+          input.ratePerKg ??
+          (bag.sale_price_per_kg || bag.cost_rate_per_kg || bag.default_sale_rate_per_kg || 0)
+      );
+      if (Number.isNaN(ratePerKg) || ratePerKg < 0) {
+        throw new Error(`Sale rate per kg for ${bag.bag_number} must be zero or positive.`);
+      }
+
+      bagNumbers.push(bag.bag_number);
+      if (bag.is_demo) isDemoFlag = 1;
+
+      const taxId = billType === 'GST' ? (input.taxId || bag.default_tax_id || null) : null;
+      return {
+        productId: bag.product_id,
+        warehouseId: bag.warehouse_id,
+        bagId: bag.id,
+        qtyKg: bag.net_weight_kg,
+        ratePerKg,
+        taxId,
+        description: `${bag.product_name} (${bag.bag_number})`,
+      };
+    });
 
     const saleDoc = createSalesDocument({
       businessId: input.businessId,
@@ -1198,37 +1236,51 @@ export function sellScannedBag(
       billType,
       docDate: nowIso().slice(0, 10),
       customerId: resolvedCustomerId,
-      lines: [
-        {
-          productId: bag.product_id,
-          warehouseId: bag.warehouse_id,
-          bagId: bag.id,
-          qtyKg: bag.net_weight_kg,
-          ratePerKg,
-          taxId,
-        },
-      ],
+      lines,
       postImmediately: true,
-      notes: input.note || `QR Scanner Output Sale (${bag.bag_number})`,
+      notes: input.note || `QR Scanner Bill (${bagNumbers.join(', ')})`,
       userId: input.userId,
       deviceId: input.deviceId,
-      isDemo: bag.is_demo,
+      isDemo: isDemoFlag,
     });
 
-    const updatedBag = auth
-      ? queryOne<any>(
-          `SELECT b.*, p.name AS product_name, p.sku AS product_sku, p.material_type,
-                  w.name AS warehouse_name, l.lot_number, pb.batch_number AS production_batch_number
-           FROM bags b
-           JOIN products p ON p.id = b.product_id
-           JOIN warehouses w ON w.id = b.warehouse_id
-           LEFT JOIN inbound_lots l ON l.id = b.lot_id
-           LEFT JOIN production_batches pb ON pb.id = b.production_batch_id
-           WHERE b.id = ?`,
-          [bag.id]
-        )
-      : null;
+    const updatedBags = auth
+      ? rawItems
+          .map((item) =>
+            queryOne<any>(
+              `SELECT b.*, p.name AS product_name, p.sku AS product_sku, p.material_type,
+                      w.name AS warehouse_name, l.lot_number, pb.batch_number AS production_batch_number
+               FROM bags b
+               JOIN products p ON p.id = b.product_id
+               JOIN warehouses w ON w.id = b.warehouse_id
+               LEFT JOIN inbound_lots l ON l.id = b.lot_id
+               LEFT JOIN production_batches pb ON pb.id = b.production_batch_id
+               WHERE b.id = ?`,
+              [item.bagId]
+            )
+          )
+          .filter(Boolean)
+      : [];
 
-    return { sale: saleDoc, bag: updatedBag };
+    return { sale: saleDoc, bag: updatedBags[0] || null, bags: updatedBags };
   });
+}
+
+export function sellScannedBag(
+  input: {
+    businessId: string;
+    bagId: string;
+    customerId?: string | null;
+    customerName?: string;
+    customerPhone?: string;
+    ratePerKg?: number;
+    billType?: 'GST' | 'SUPPLY_ONLY';
+    taxId?: string | null;
+    note?: string;
+    userId: string;
+    deviceId: string;
+  },
+  auth?: import('../middleware/auth.js').AuthContext
+) {
+  return sellScannedBags(input, auth);
 }
