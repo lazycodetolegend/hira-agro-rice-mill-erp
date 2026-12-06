@@ -22,6 +22,7 @@ import { inventoryRouter } from './routes/inventory.js';
 import { commercialRouter } from './routes/commercial.js';
 import { accountingRouter } from './routes/accounting.js';
 import { syncAdminRouter } from './routes/syncAdmin.js';
+import { reconcileReversedSalesStockAndBags } from './services/commercial.js';
 
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://hira-agro-rice-mill-erp.vercel.app',
@@ -51,6 +52,7 @@ function isOriginAllowed(origin: string | undefined): boolean {
 export function createApp() {
   initSchema();
   seedInitialDemoBusiness();
+  reconcileReversedSalesStockAndBags();
 
   const app = express();
   app.set('trust proxy', 1);

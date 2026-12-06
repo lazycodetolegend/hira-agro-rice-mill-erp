@@ -791,6 +791,115 @@ export function postSalesDocument(businessId: string, docId: string, userId: str
   });
 }
 
+function applySalesReversalStockAndBags(
+  doc: any,
+  reason: string,
+  userId: string,
+  deviceId: string
+) {
+  const existingRev = queryOne<{ id: string }>(
+    `SELECT id FROM inventory_movements
+     WHERE business_id = ? AND source_doc_type = 'SALES_REVERSAL' AND source_doc_id = ? LIMIT 1`,
+    [doc.business_id, doc.id]
+  );
+
+  const lines = queryAll<any>(
+    'SELECT * FROM sales_lines WHERE sales_id = ? AND business_id = ?',
+    [doc.id, doc.business_id]
+  );
+  const isReturn = doc.doc_type === 'RETURN';
+  const now = nowIso();
+
+  for (const l of lines) {
+    if (!existingRev) {
+      const unitCost = l.cogs_unit_cost || 0;
+      const lineCogs = l.cogs_total || 0;
+      recordInventoryMovement({
+        businessId: doc.business_id,
+        movementType: isReturn ? 'SALE' : 'SALE_RETURN',
+        productId: l.product_id,
+        bagId: l.bag_id,
+        warehouseId: l.warehouse_id,
+        qtyKg: isReturn ? -l.qty_kg : l.qty_kg,
+        unitCost,
+        totalCost: isReturn ? -lineCogs : lineCogs,
+        sourceDocType: 'SALES_REVERSAL',
+        sourceDocId: doc.id,
+        sourceDocNumber: doc.doc_number,
+        note: `Reversed ${doc.doc_number}: ${reason}`,
+        occurredAt: doc.doc_date || now.slice(0, 10),
+        userId,
+        isDemo: doc.is_demo,
+      });
+    }
+
+    if (l.bag_id) {
+      const bag = queryOne<any>('SELECT * FROM bags WHERE id = ? AND business_id = ?', [
+        l.bag_id,
+        doc.business_id,
+      ]);
+      if (bag && !isReturn && bag.current_status === 'Sold') {
+        const activePostedSale = queryOne<{ id: string }>(
+          `SELECT sd.id FROM sales_lines sl
+           JOIN sales_documents sd ON sd.id = sl.sales_id
+           WHERE sl.bag_id = ? AND sd.business_id = ? AND sd.status = 'Posted' AND sd.doc_type = 'INVOICE'
+           LIMIT 1`,
+          [bag.id, doc.business_id]
+        );
+        if (!activePostedSale) {
+          execute(
+            `UPDATE bags
+             SET current_status = 'In Stock', customer_id = NULL, sales_document_id = NULL,
+                 updated_at = ?, updated_by = ?
+             WHERE id = ? AND business_id = ?`,
+            [now, userId, bag.id, doc.business_id]
+          );
+          execute(
+            `INSERT INTO bag_events (
+              id, business_id, bag_id, previous_status, new_status, scan_mode,
+              user_id, device_id, occurred_at, synced_at, reason, note
+            ) VALUES (?, ?, ?, 'Sold', 'In Stock', 'SALE_RETURN', ?, ?, ?, ?, ?, ?)`,
+            [
+              newId(),
+              doc.business_id,
+              bag.id,
+              userId,
+              deviceId,
+              now,
+              now,
+              reason,
+              `Restored on reversal of ${doc.doc_number}`,
+            ]
+          );
+        }
+      } else if (bag && isReturn && bag.current_status === 'Returned') {
+        execute(
+          `UPDATE bags
+           SET current_status = 'Sold', updated_at = ?, updated_by = ?
+           WHERE id = ? AND business_id = ?`,
+          [now, userId, bag.id, doc.business_id]
+        );
+      }
+    }
+  }
+}
+
+export function reconcileReversedSalesStockAndBags() {
+  return withTransaction(() => {
+    const reversedDocs = queryAll<any>(
+      `SELECT * FROM sales_documents WHERE status = 'Reversed'`
+    );
+    for (const doc of reversedDocs) {
+      applySalesReversalStockAndBags(
+        doc,
+        'Auto-reconciled reversed sales document',
+        doc.updated_by || doc.created_by || 'system',
+        'server-reconcile'
+      );
+    }
+  });
+}
+
 export function reverseSalesDocument(
   businessId: string,
   docId: string,
@@ -818,6 +927,8 @@ export function reverseSalesDocument(
       'UPDATE sales_documents SET status = \'Reversed\', updated_at = ?, updated_by = ? WHERE id = ?',
       [nowIso(), userId, doc.id]
     );
+
+    applySalesReversalStockAndBags(doc, reason, userId, deviceId);
 
     recordAudit({
       businessId,

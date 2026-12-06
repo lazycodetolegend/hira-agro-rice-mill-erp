@@ -9,7 +9,7 @@ import { BillPreviewModal, type BillData } from '../components/BillPreviewModal'
 
 export function CommercialPage() {
   const { hasPerm, business } = useAuth();
-  const { isOnline, outbox, queueOfflineOp } = useSync();
+  const { isOnline, outbox, queueOfflineOp, refreshSnapshot } = useSync();
   const [tab, setTab] = useState<'SALES' | 'PURCHASES' | 'EXPENSES' | 'PAYMENTS'>('SALES');
 
   const [sales, setSales] = useState<any[]>([]);
@@ -542,7 +542,8 @@ export function CommercialPage() {
     try {
       await apiFetch(`/${kind}/${id}/reverse`, { method: 'POST', body: JSON.stringify({ reason }) });
       await loadData();
-      setMsg('Document reversed via immutable reversal journal entry.');
+      refreshSnapshot();
+      setMsg('Document reversed via immutable reversal journal entry (stock & bags restored).');
     } catch (err: any) {
       setError(err.message);
     }

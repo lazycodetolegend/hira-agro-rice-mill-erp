@@ -14,6 +14,8 @@ const { generateTotpCode } = await import('../dist/utils/totp.js');
 const { setGoogleTokenVerifierForTest } = await import('../dist/routes/auth.js');
 const { setEmailOtpSenderForTest } = await import('../dist/utils/mailer.js');
 const { exportGzipSnapshot, restoreFromGzipSnapshot } = await import('../dist/db/mongoStore.js');
+const { execute } = await import('../dist/db/connection.js');
+const { reconcileReversedSalesStockAndBags } = await import('../dist/services/commercial.js');
 const app = createApp();
 const server = app.listen(0);
 const address = server.address() as { port: number };
@@ -1080,6 +1082,39 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     const dashAfterBatch = (await api('/dashboard', {}, adminToken)).json;
     assert.equal(dashAfterBatch.available_bag_count, dashRestored.available_bag_count - 1); // +1 created (bagKolam) - 2 sold = -1 net
     assert.equal(Number((dashRestored.current_stock_kg - dashAfterBatch.current_stock_kg).toFixed(2)), 50); // +18 - 68 = -50 net
+
+    // 4) Reversing the multi-bag sale must restore both bags back to In Stock + Dashboard stock
+    const revBatch = await api(`/sales/${batchRes.json.sale.id}/reverse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Buyer cancelled multi-bag order' }),
+    }, adminToken);
+    assert.equal(revBatch.status, 200);
+    assert.equal(revBatch.json.status, 'Reversed');
+
+    const bUndoAfterRev = (await api(`/bags/${bagUndo.id}`, {}, adminToken)).json;
+    const bKolamAfterRev = (await api(`/bags/${bagKolam.id}`, {}, adminToken)).json;
+    assert.equal(bUndoAfterRev.current_status, 'In Stock');
+    assert.equal(bKolamAfterRev.current_status, 'In Stock');
+
+    const dashAfterBatchRev = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(dashAfterBatchRev.available_bag_count, dashAfterBatch.available_bag_count + 2);
+    assert.equal(Number((dashAfterBatchRev.current_stock_kg - dashAfterBatch.current_stock_kg).toFixed(2)), 68);
+
+    // 5) Reconciler repairs previously reversed sales invoices (bags still Sold & stock missing) idempotently
+    execute('UPDATE bags SET current_status = \'Sold\', sales_document_id = ? WHERE id = ?', [
+      batchRes.json.sale.id,
+      bagKolam.id,
+    ]);
+    execute('DELETE FROM inventory_movements WHERE source_doc_type = \'SALES_REVERSAL\' AND source_doc_id = ?', [
+      batchRes.json.sale.id,
+    ]);
+    reconcileReversedSalesStockAndBags();
+    reconcileReversedSalesStockAndBags(); // second call must be idempotent
+    const bKolamReconciled = (await api(`/bags/${bagKolam.id}`, {}, adminToken)).json;
+    assert.equal(bKolamReconciled.current_status, 'In Stock');
+    const dashAfterReconcile = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(dashAfterReconcile.available_bag_count, dashAfterBatchRev.available_bag_count);
+    assert.equal(Number(dashAfterReconcile.current_stock_kg.toFixed(2)), Number(dashAfterBatchRev.current_stock_kg.toFixed(2)));
   });
 
   server.close();
