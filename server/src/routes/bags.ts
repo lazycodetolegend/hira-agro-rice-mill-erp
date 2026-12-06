@@ -38,8 +38,8 @@ bagsRouter.get('/', requireAuth, requirePermission(PERMISSIONS.BAGS_VIEW), (req,
   if (warehouseId) { sql += ' AND b.warehouse_id = ?'; params.push(String(warehouseId)); }
   if (search) {
     const like = `%${String(search)}%`;
-    sql += ' AND (b.bag_number LIKE ? OR b.qr_token = ? OR b.batch_lot_ref LIKE ?)';
-    params.push(like, String(search), like);
+    sql += ' AND (b.bag_number LIKE ? OR b.qr_token = ? OR b.batch_lot_ref LIKE ? OR p.name LIKE ?)';
+    params.push(like, String(search), like, like);
   }
   sql += ' ORDER BY b.created_at DESC LIMIT 500';
 

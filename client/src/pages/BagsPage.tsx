@@ -537,7 +537,7 @@ export function BagsPage({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && loadData()}
-            placeholder="Filter by bag number or QR..."
+            placeholder="Search bag #, product, or QR..."
             className="input-field !w-56 !min-h-[40px] text-sm"
           />
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="input-field !w-44 !min-h-[40px] text-sm">
