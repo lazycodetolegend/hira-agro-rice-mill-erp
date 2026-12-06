@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, ShieldAlert, Search } from 'lucide-react';
-import { apiFetch, safeRandomUUID } from '../api/client';
+import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, ShieldAlert, Search, ReceiptIndianRupee, RotateCcw } from 'lucide-react';
+import { apiFetch, isNetworkError, safeRandomUUID } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { useSync } from '../context/SyncContext';
 import { getOfflineBagByQrOrNumber, putOfflineBag } from '../offline/db';
 import { StatusBadge } from '../components/StatusBadge';
+import { BillPreviewModal, type BillData } from '../components/BillPreviewModal';
 
 type ScanMode = 'RECEIVE' | 'PRINT_VERIFY' | 'SEAL' | 'STOCK_CHECK' | 'DISPATCH' | 'SALE_RETURN' | 'AUDIT';
 
 export function ScannerPage() {
-  const { hasPerm } = useAuth();
+  const { hasPerm, business } = useAuth();
   const { t } = useI18n();
-  const { isOnline, queueOfflineOp } = useSync();
+  const { isOnline, snapshot, queueOfflineOp, refreshSnapshot } = useSync();
 
   const [scanMode, setScanMode] = useState<ScanMode>('SEAL');
   const [cameraActive, setCameraActive] = useState(false);
@@ -24,8 +25,43 @@ export function ScannerPage() {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Quick Output / Sale state
+  const [customers, setCustomers] = useState<any[]>([]);
+  const [taxes, setTaxes] = useState<any[]>([]);
+  const [saleCustomerName, setSaleCustomerName] = useState('Walk-in Customer');
+  const [saleCustomerPhone, setSaleCustomerPhone] = useState('');
+  const [saleRatePerKg, setSaleRatePerKg] = useState('');
+  const [saleBillType, setSaleBillType] = useState<'SUPPLY_ONLY' | 'GST'>('SUPPLY_ONLY');
+  const [saleTaxId, setSaleTaxId] = useState('');
+  const [activeBill, setActiveBill] = useState<BillData | null>(null);
+
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const readerId = 'ricemill-qr-reader';
+
+  useEffect(() => {
+    if (isOnline) {
+      Promise.all([
+        apiFetch<any[]>('/masters/customers').catch(() => []),
+        apiFetch<any>('/masters/catalog').catch(() => ({ taxes: [] })),
+      ]).then(([custs, cat]) => {
+        setCustomers(custs);
+        const taxList = cat?.taxes || [];
+        setTaxes(taxList);
+        if (!saleTaxId && taxList.length) {
+          const gst = taxList.find((tx: any) => tx.rate_percent > 0) || taxList[0];
+          setSaleTaxId(gst.id);
+        }
+      });
+    } else if (snapshot) {
+      setCustomers(snapshot.customers || []);
+      const taxList = snapshot.taxes || [];
+      setTaxes(taxList);
+      if (!saleTaxId && taxList.length) {
+        const gst = taxList.find((tx: any) => tx.rate_percent > 0) || taxList[0];
+        setSaleTaxId(gst.id);
+      }
+    }
+  }, [isOnline, snapshot]);
 
   const stopCamera = async () => {
     if (scannerRef.current) {
@@ -94,7 +130,11 @@ export function ScannerPage() {
           }
         }
         setLookupResult(res);
-        if (res.bag) await putOfflineBag(res.bag);
+        if (res.bag) {
+          await putOfflineBag(res.bag);
+          const prefill = res.bag.sale_price_per_kg || res.bag.cost_rate_per_kg || '';
+          setSaleRatePerKg(prefill ? String(prefill) : '');
+        }
       } else {
         // Offline IndexedDB fallback!
         const bag = await getOfflineBagByQrOrNumber(query);
@@ -107,6 +147,8 @@ export function ScannerPage() {
           else if (['Sold', 'Delivered'].includes(bag.current_status)) validity = 'SOLD';
           else if (['Sealed', 'In Stock'].includes(bag.current_status)) validity = 'ALREADY_SEALED';
           setLookupResult({ validity, token: bag.qr_token, bag, offline: true });
+          const prefill = bag.sale_price_per_kg || bag.cost_rate_per_kg || '';
+          setSaleRatePerKg(prefill ? String(prefill) : '');
         }
       }
     } catch (err: any) {
@@ -159,6 +201,7 @@ export function ScannerPage() {
           type: 'ok',
           text: `${bag.bag_number} -> ${res.newStatus} recorded cleanly.`,
         });
+        refreshSnapshot();
       } else {
         // Offline transition validation & durable outbox queue
         if (newStatus === 'Sealed' && ['Sealed', 'In Stock', 'Sold', 'Delivered', 'Cancelled', 'Damaged'].includes(bag.current_status)) {
@@ -183,6 +226,122 @@ export function ScannerPage() {
       setNote('');
     } catch (err: any) {
       setActionMessage({ type: 'err', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOutputSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const bag = lookupResult?.bag;
+    if (!bag) return;
+    setActionMessage(null);
+
+    const rateNum = Number(saleRatePerKg || 0);
+    if (Number.isNaN(rateNum) || rateNum < 0) {
+      setActionMessage({ type: 'err', text: 'Enter a valid sale rate per kg (₹).' });
+      return;
+    }
+
+    const payload = {
+      bagId: bag.id,
+      customerName: saleCustomerName.trim() || 'Walk-in Customer',
+      customerPhone: saleCustomerPhone.trim() || undefined,
+      ratePerKg: rateNum,
+      billType: saleBillType,
+      taxId: saleBillType === 'GST' ? saleTaxId || null : null,
+      note: note.trim() || `QR Scanner Output Sale (${bag.bag_number})`,
+    };
+
+    const recordOfflineSale = async () => {
+      const qty = Number(bag.net_weight_kg || 0);
+      const sub = Number((qty * rateNum).toFixed(2));
+      const taxObj = taxes.find((t: any) => t.id === saleTaxId);
+      const taxPct = saleBillType === 'GST' ? Number(taxObj?.rate_percent || 0) : 0;
+      const taxAmt = Number(((sub * taxPct) / 100).toFixed(2));
+      const totalAmt = Number((sub + taxAmt).toFixed(2));
+      const op = await queueOfflineOp('SCAN_SELL', 'SCAN_SELL_BAG_OFFLINE', payload);
+      const updatedBag = { ...bag, current_status: 'Sold', sync_status: 'Local' };
+      await putOfflineBag(updatedBag);
+      setLookupResult({ ...lookupResult, validity: 'SOLD', bag: updatedBag });
+      setActionMessage({
+        type: 'ok',
+        text: `Output Sale recorded OFFLINE for ${bag.bag_number} (₹${totalAmt}). Will update Sales, Stock & Dashboard on sync!`,
+      });
+      setActiveBill({
+        docNumber: `OFF-SAL-${op.idempotencyKey.slice(0, 5).toUpperCase()}`,
+        docDate: new Date().toISOString().slice(0, 10),
+        billType: saleBillType,
+        partyLabel: 'Customer',
+        partyName: payload.customerName,
+        partyPhone: payload.customerPhone,
+        subtotal: sub,
+        taxAmount: taxAmt,
+        totalAmount: totalAmt,
+        lines: [
+          {
+            description: `${bag.product_name} (${bag.bag_number})`,
+            qtyKg: qty,
+            ratePerKg: rateNum,
+            taxRatePercent: taxPct,
+            taxAmount: taxAmt,
+            lineTotal: totalAmt,
+          },
+        ],
+      });
+    };
+
+    setBusy(true);
+    try {
+      if (isOnline && !String(bag.id).startsWith('offline-')) {
+        const res = await apiFetch<{ sale: any; bag: any }>(`/bags/${bag.id}/sell`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        const refreshed = await apiFetch('/bags/lookup-qr', {
+          method: 'POST',
+          body: JSON.stringify({ token: bag.qr_token }),
+        });
+        setLookupResult(refreshed);
+        if (refreshed.bag) await putOfflineBag(refreshed.bag);
+        setActionMessage({
+          type: 'ok',
+          text: `Output recorded! Bag ${bag.bag_number} marked SOLD • Sales Invoice ${res.sale.doc_number} (₹${res.sale.total_amount}) added to Sales, Stock & Dashboard.`,
+        });
+        setActiveBill({
+          docNumber: res.sale.doc_number,
+          docDate: res.sale.doc_date,
+          billType: res.sale.bill_type || saleBillType,
+          partyLabel: 'Customer',
+          partyName: res.sale.customer_name || payload.customerName,
+          partyPhone: res.sale.customer_phone || payload.customerPhone,
+          partyGstin: res.sale.customer_gstin,
+          subtotal: res.sale.subtotal,
+          freightAmount: res.sale.freight_amount || 0,
+          discountAmount: res.sale.discount_amount || 0,
+          taxAmount: res.sale.tax_amount || 0,
+          totalAmount: res.sale.total_amount,
+          lines: (res.sale.lines || []).map((l: any) => ({
+            description: l.description || l.product_name,
+            hsnCode: l.hsn_code,
+            qtyKg: l.qty_kg,
+            ratePerKg: l.rate_per_kg,
+            taxRatePercent: l.tax_rate_percent,
+            taxAmount: l.tax_amount,
+            lineTotal: l.line_total,
+          })),
+        });
+        refreshSnapshot();
+      } else {
+        await recordOfflineSale();
+      }
+      setNote('');
+    } catch (err: any) {
+      if (isNetworkError(err)) {
+        await recordOfflineSale();
+      } else {
+        setActionMessage({ type: 'err', text: err.message });
+      }
     } finally {
       setBusy(false);
     }
@@ -374,7 +533,108 @@ export function ScannerPage() {
                     <div className="font-bold">₹{bag.cost_rate_per_kg}/kg</div>
                   </div>
                 )}
+                {Number(bag.sale_price_per_kg || 0) > 0 && (
+                  <div className="bg-[#FAF7F0] p-2.5 rounded-xl">
+                    <div className="text-xs text-stone-500">Sale Rate / kg</div>
+                    <div className="font-bold text-[#1B4D3E]">₹{bag.sale_price_per_kg}/kg</div>
+                  </div>
+                )}
               </div>
+
+              {/* Quick Output / Record Sale Box */}
+              {hasPerm('sales.manage') &&
+                !['Sold', 'Delivered', 'Cancelled', 'Damaged', 'Rejected'].includes(bag.current_status) && (
+                  <form onSubmit={handleOutputSale} className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-300 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-sm text-[#1B4D3E] flex items-center gap-1.5">
+                        <ReceiptIndianRupee className="w-4 h-4" /> Stock Output / Record Sale (Sell Bag)
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSaleBillType('SUPPLY_ONLY')}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                            saleBillType === 'SUPPLY_ONLY' ? 'bg-[#1B4D3E] text-white border-[#1B4D3E]' : 'bg-white border-stone-300'
+                          }`}
+                        >
+                          Supply Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSaleBillType('GST')}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                            saleBillType === 'GST' ? 'bg-[#1B4D3E] text-white border-[#1B4D3E]' : 'bg-white border-stone-300'
+                          }`}
+                        >
+                          GST Bill
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-xs font-bold text-stone-600">Customer Name</label>
+                        <input
+                          type="text"
+                          value={saleCustomerName}
+                          onChange={(e) => setSaleCustomerName(e.target.value)}
+                          list="scanner-customers-list"
+                          placeholder="Walk-in Customer"
+                          className="input-field !min-h-[40px] text-sm"
+                          required
+                        />
+                        <datalist id="scanner-customers-list">
+                          {customers.map((c) => (
+                            <option key={c.id} value={c.name} />
+                          ))}
+                        </datalist>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-stone-600">Customer Phone</label>
+                        <input
+                          type="text"
+                          value={saleCustomerPhone}
+                          onChange={(e) => setSaleCustomerPhone(e.target.value)}
+                          placeholder="Optional mobile"
+                          className="input-field !min-h-[40px] text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-stone-600">Sale Rate (₹ / kg) *</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={saleRatePerKg}
+                          onChange={(e) => setSaleRatePerKg(e.target.value)}
+                          placeholder="e.g. 52"
+                          className="input-field !min-h-[40px] text-sm"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {saleBillType === 'GST' && taxes.length > 0 && (
+                      <div>
+                        <label className="text-xs font-bold text-stone-600">GST Tax Slab</label>
+                        <select value={saleTaxId} onChange={(e) => setSaleTaxId(e.target.value)} className="input-field !min-h-[40px] text-sm">
+                          {taxes.map((tx: any) => (
+                            <option key={tx.id} value={tx.id}>{tx.name} ({tx.rate_percent}%)</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-xs font-semibold text-emerald-950">
+                        Total Sale: ₹{(Number(bag.net_weight_kg || 0) * Number(saleRatePerKg || 0)).toLocaleString('en-IN', { maximumFractionDigits: 2 })} ({bag.net_weight_kg} kg)
+                      </span>
+                      <button type="submit" disabled={busy} className="btn-primary !min-h-[42px] text-sm">
+                        <ReceiptIndianRupee className="w-4 h-4" /> Output — Record Sale
+                      </button>
+                    </div>
+                  </form>
+                )}
 
               {/* Action Controls */}
               <div className="space-y-3 pt-2 border-t border-stone-200">
@@ -420,6 +680,17 @@ export function ScannerPage() {
                     </button>
                   )}
 
+                  {bag.current_status === 'Damaged' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleTransition('In Stock')}
+                      className="btn-primary"
+                    >
+                      <RotateCcw className="w-4 h-4" /> Revoke Damaged (Restore to Stock)
+                    </button>
+                  )}
+
                   {scanMode === 'PRINT_VERIFY' && bag.current_status === 'Printed' && (
                     <button
                       type="button"
@@ -461,6 +732,8 @@ export function ScannerPage() {
           )}
         </div>
       )}
+
+      {activeBill && <BillPreviewModal bill={activeBill} business={business} onClose={() => setActiveBill(null)} />}
     </div>
   );
 }

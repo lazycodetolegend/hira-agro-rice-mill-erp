@@ -13,6 +13,7 @@ export interface OutboxOp {
     | 'STOCK_COUNT'
     | 'PRODUCTION_DRAFT'
     | 'SALE_DRAFT'
+    | 'SCAN_SELL'
     | 'PURCHASE_DRAFT'
     | 'EXPENSE_DRAFT'
     | 'PAYMENT_DRAFT';

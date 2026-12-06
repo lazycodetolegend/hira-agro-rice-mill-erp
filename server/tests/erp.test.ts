@@ -960,5 +960,74 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     assert.ok(bagsAfterRestore.some((b: any) => b.product_name === 'Custom Steam Rice'));
   });
 
+  await t.test('15. QR Scanner Output Sale (Updates Sales/Stock/Dashboard) & Revoke Damaged Bag Restore', async () => {
+    const wh = catalog.warehouses[0];
+    const twoBags = await api('/bags/bulk', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceType: 'OPENING',
+        productName: 'QR Scan Test Rice',
+        warehouseId: wh.id,
+        salePricePerKg: 60,
+        costRatePerKg: 45,
+        initialStatus: 'In Stock',
+        mode: 'FIXED',
+        count: 2,
+        fixedNetWeightKg: 50,
+      }),
+    }, adminToken);
+    assert.equal(twoBags.status, 201);
+    const bagSell = twoBags.json[0];
+    const bagUndo = twoBags.json[1];
+
+    const dash0 = (await api('/dashboard', {}, adminToken)).json;
+
+    // 1) Scan -> Output / Sell bag directly
+    const sellRes = await api(`/bags/${bagSell.id}/sell`, {
+      method: 'POST',
+      body: JSON.stringify({
+        customerName: 'Ramesh Kirana Store',
+        customerPhone: '9876543210',
+        ratePerKg: 60,
+        billType: 'SUPPLY_ONLY',
+      }),
+    }, adminToken);
+    assert.equal(sellRes.status, 201);
+    assert.equal(sellRes.json.bag.current_status, 'Sold');
+    assert.equal(sellRes.json.sale.total_amount, 3000);
+    assert.equal(sellRes.json.sale.status, 'Posted');
+
+    // Selling the same scanned bag again must fail
+    const sellAgain = await api(`/bags/${bagSell.id}/sell`, {
+      method: 'POST',
+      body: JSON.stringify({ ratePerKg: 60 }),
+    }, adminToken);
+    assert.equal(sellAgain.status, 400);
+
+    const dash1 = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(dash1.available_bag_count, dash0.available_bag_count - 1);
+    assert.equal(Number((dash0.current_stock_kg - dash1.current_stock_kg).toFixed(2)), 50);
+
+    // 2) Mark bag Damaged (stock drops by 50 kg), then Revoke Damaged -> In Stock (stock restores +50 kg!)
+    const dmgRes = await api(`/bags/${bagUndo.id}/transition`, {
+      method: 'POST',
+      body: JSON.stringify({ newStatus: 'Damaged', scanMode: 'STOCK_CHECK', note: 'Accidental click' }),
+    }, adminToken);
+    assert.equal(dmgRes.status, 200);
+    const dashDmg = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(Number((dash1.current_stock_kg - dashDmg.current_stock_kg).toFixed(2)), 50);
+    assert.equal(dashDmg.available_bag_count, dash1.available_bag_count - 1);
+
+    const restoreRes = await api(`/bags/${bagUndo.id}/transition`, {
+      method: 'POST',
+      body: JSON.stringify({ newStatus: 'In Stock', scanMode: 'STOCK_CHECK', reason: 'Revoke accidental damaged' }),
+    }, adminToken);
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.json.newStatus, 'In Stock');
+    const dashRestored = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(Number((dashRestored.current_stock_kg - dashDmg.current_stock_kg).toFixed(2)), 50);
+    assert.equal(dashRestored.available_bag_count, dash1.available_bag_count);
+  });
+
   server.close();
 });

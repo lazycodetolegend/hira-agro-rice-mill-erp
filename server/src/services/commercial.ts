@@ -1122,3 +1122,113 @@ export function createPaymentOrReceipt(input: {
     return queryOne('SELECT * FROM payments_receipts WHERE id = ?', [id]);
   });
 }
+
+export function sellScannedBag(
+  input: {
+    businessId: string;
+    bagId: string;
+    customerId?: string | null;
+    customerName?: string;
+    customerPhone?: string;
+    ratePerKg?: number;
+    billType?: 'GST' | 'SUPPLY_ONLY';
+    taxId?: string | null;
+    note?: string;
+    userId: string;
+    deviceId: string;
+  },
+  auth?: import('../middleware/auth.js').AuthContext
+) {
+  return withTransaction(() => {
+    const bag = queryOne<any>('SELECT * FROM bags WHERE id = ? AND business_id = ?', [
+      input.bagId,
+      input.businessId,
+    ]);
+    if (!bag) throw new Error('Bag not found.');
+    if (['Cancelled', 'Damaged', 'Sold', 'Delivered', 'Rejected'].includes(bag.current_status)) {
+      throw new Error(`Bag ${bag.bag_number} cannot be sold because its status is ${bag.current_status}.`);
+    }
+
+    let resolvedCustomerId = input.customerId || '';
+    if (!resolvedCustomerId) {
+      const custName = (input.customerName || 'Walk-in Customer').trim();
+      const existing = queryOne<{ id: string }>(
+        'SELECT id FROM customers WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
+        [input.businessId, custName]
+      );
+      if (existing) {
+        resolvedCustomerId = existing.id;
+      } else {
+        resolvedCustomerId = newId();
+        const now = nowIso();
+        execute(
+          `INSERT INTO customers (id, business_id, code, name, phone, is_active, created_at, updated_at, created_by)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+          [
+            resolvedCustomerId,
+            input.businessId,
+            custName.toLowerCase().includes('walk-in') ? 'CUST-WALKIN' : `CUST-${Math.floor(1000 + Math.random() * 9000)}`,
+            custName,
+            input.customerPhone?.trim() || null,
+            now,
+            now,
+            input.userId,
+          ]
+        );
+      }
+    }
+
+    const prod = queryOne<{ default_sale_rate_per_kg: number; default_tax_id: string | null }>(
+      'SELECT default_sale_rate_per_kg, default_tax_id FROM products WHERE id = ?',
+      [bag.product_id]
+    );
+    const ratePerKg = Number(
+      input.ratePerKg ?? (bag.sale_price_per_kg || bag.cost_rate_per_kg || prod?.default_sale_rate_per_kg || 0)
+    );
+    if (Number.isNaN(ratePerKg) || ratePerKg < 0) {
+      throw new Error('Sale rate per kg must be zero or positive.');
+    }
+
+    const billType = input.billType || 'SUPPLY_ONLY';
+    const taxId = billType === 'GST' ? (input.taxId || prod?.default_tax_id || null) : null;
+
+    const saleDoc = createSalesDocument({
+      businessId: input.businessId,
+      docType: 'INVOICE',
+      billType,
+      docDate: nowIso().slice(0, 10),
+      customerId: resolvedCustomerId,
+      lines: [
+        {
+          productId: bag.product_id,
+          warehouseId: bag.warehouse_id,
+          bagId: bag.id,
+          qtyKg: bag.net_weight_kg,
+          ratePerKg,
+          taxId,
+        },
+      ],
+      postImmediately: true,
+      notes: input.note || `QR Scanner Output Sale (${bag.bag_number})`,
+      userId: input.userId,
+      deviceId: input.deviceId,
+      isDemo: bag.is_demo,
+    });
+
+    const updatedBag = auth
+      ? queryOne<any>(
+          `SELECT b.*, p.name AS product_name, p.sku AS product_sku, p.material_type,
+                  w.name AS warehouse_name, l.lot_number, pb.batch_number AS production_batch_number
+           FROM bags b
+           JOIN products p ON p.id = b.product_id
+           JOIN warehouses w ON w.id = b.warehouse_id
+           LEFT JOIN inbound_lots l ON l.id = b.lot_id
+           LEFT JOIN production_batches pb ON pb.id = b.production_batch_id
+           WHERE b.id = ?`,
+          [bag.id]
+        )
+      : null;
+
+    return { sale: saleDoc, bag: updatedBag };
+  });
+}

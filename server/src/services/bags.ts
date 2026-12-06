@@ -679,11 +679,11 @@ export function transitionBagStatus(input: {
 
     // Stock ledger hooks
     if (input.newStatus === 'Sealed' || input.newStatus === 'In Stock') {
-      // Note: if bag came from PRODUCTION or OPENING, Sealing/Stocking confirms packed stock if not already moved.
-      // For LOT-sourced bags, raw stock was already received at lot level; BAG_SEALED records bag-level audit event.
+      const restoringFromDamaged = prevStatus === 'Damaged';
+      const unitCost = bag.cost_rate_per_kg || bag.sale_price_per_kg || 0;
       recordInventoryMovement({
         businessId: input.businessId,
-        movementType: 'BAG_SEALED',
+        movementType: restoringFromDamaged ? 'ADJUSTMENT' : 'BAG_SEALED',
         productId: bag.product_id,
         varietyId: bag.variety_id,
         gradeId: bag.grade_id,
@@ -692,13 +692,15 @@ export function transitionBagStatus(input: {
         bagId: bag.id,
         warehouseId: updatedWh,
         locationId: updatedLoc,
-        qtyKg: 0, // 0 net delta when already in lot/batch stock; tracks bag-level traceability event
-        unitCost: bag.cost_rate_per_kg || 0,
-        totalCost: 0,
+        qtyKg: restoringFromDamaged ? updatedWeight : 0, // Restore stock when revoking Damaged; 0 delta for normal sealing
+        unitCost,
+        totalCost: restoringFromDamaged ? Number((updatedWeight * unitCost).toFixed(2)) : 0,
         sourceDocType: 'BAG_EVENT',
         sourceDocId: eventId,
         sourceDocNumber: bag.bag_number,
-        note: `Bag ${bag.bag_number} ${input.newStatus}`,
+        note: restoringFromDamaged
+          ? input.reason || `Revoked Damaged status — restored ${bag.bag_number} to stock`
+          : `Bag ${bag.bag_number} ${input.newStatus}`,
         occurredAt,
         userId: input.userId,
         isDemo: bag.is_demo,
@@ -953,8 +955,27 @@ export function updateBagDetails(input: UpdateBagInput, auth?: AuthContext) {
     // Keep Inventory Ledger synchronized cleanly
     const prodOrWhChanged = nextProd.id !== bag.product_id || nextWhId !== bag.warehouse_id;
     const unitCost = nextCostRate > 0 ? nextCostRate : nextSaleRate;
+    const restoredFromDamaged =
+      bag.current_status === 'Damaged' && (nextStatus === 'In Stock' || nextStatus === 'Sealed');
 
-    if (prodOrWhChanged) {
+    if (restoredFromDamaged) {
+      recordInventoryMovement({
+        businessId: input.businessId,
+        movementType: 'ADJUSTMENT',
+        productId: nextProd.id,
+        bagId: bag.id,
+        warehouseId: nextWhId,
+        qtyKg: nextNet,
+        unitCost,
+        sourceDocType: 'BAG_EDIT',
+        sourceDocId: bag.id,
+        sourceDocNumber: bag.bag_number,
+        note: input.reason || `Restored bag ${bag.bag_number} from Damaged to stock`,
+        occurredAt: now,
+        userId: input.userId,
+        isDemo: bag.is_demo,
+      });
+    } else if (prodOrWhChanged) {
       recordInventoryMovement({
         businessId: input.businessId,
         movementType: 'TRANSFER_OUT',

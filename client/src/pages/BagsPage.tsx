@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { PackagePlus, Printer, QrCode, Eye, Calculator, Pencil } from 'lucide-react';
+import { PackagePlus, Printer, QrCode, Eye, Calculator, Pencil, RotateCcw } from 'lucide-react';
 import { apiFetch, isNetworkError, safeRandomUUID } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
@@ -208,6 +208,42 @@ export function BagsPage({
       }
     }
     setDetailBag(bag);
+  };
+
+  const handleRestoreDamaged = async (bag: any) => {
+    setError('');
+    setMsg('');
+    try {
+      if (isOnline && !String(bag.id).startsWith('offline-')) {
+        await apiFetch(`/bags/${bag.id}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({
+            newStatus: 'In Stock',
+            scanMode: 'STOCK_CHECK',
+            reason: 'Revoked accidental Damaged status',
+            note: 'Restored to In Stock',
+            idempotencyKey: safeRandomUUID(),
+          }),
+        });
+        setMsg(`Restored bag ${bag.bag_number} back to In Stock and updated Stock & Dashboard.`);
+        await loadData();
+        refreshSnapshot();
+      } else {
+        const updated = { ...bag, current_status: 'In Stock', sync_status: 'Local' };
+        await putOfflineBag(updated);
+        await queueOfflineOp('BAG_TRANSITION', 'RESTORE_DAMAGED_OFFLINE', {
+          bagId: bag.id,
+          newStatus: 'In Stock',
+          scanMode: 'STOCK_CHECK',
+          reason: 'Revoked accidental Damaged status',
+          note: 'Restored offline',
+        });
+        setBags((prev) => prev.map((b) => (b.id === bag.id ? updated : b)));
+        setMsg(`Restored bag ${bag.bag_number} offline (queued for sync).`);
+      }
+    } catch (err: any) {
+      setError(err.message);
+    }
   };
 
   const openEditBag = (bag: any) => {
@@ -595,6 +631,11 @@ export function BagsPage({
                         <Pencil className="w-3.5 h-3.5" /> Edit
                       </button>
                     )}
+                    {b.current_status === 'Damaged' && (
+                      <button onClick={() => handleRestoreDamaged(b)} className="btn-primary !min-h-[34px] !py-1 !px-2.5 text-xs">
+                        <RotateCcw className="w-3.5 h-3.5" /> Restore Stock
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -641,6 +682,18 @@ export function BagsPage({
               </div>
             )}
             <div className="flex justify-end gap-2">
+              {detailBag.current_status === 'Damaged' && (
+                <button
+                  onClick={() => {
+                    const b = detailBag;
+                    setDetailBag(null);
+                    handleRestoreDamaged(b);
+                  }}
+                  className="btn-primary"
+                >
+                  <RotateCcw className="w-4 h-4" /> Restore to Stock
+                </button>
+              )}
               {hasPerm('bags.create') && !['Sold', 'Delivered', 'Dispatched', 'Cancelled'].includes(detailBag.current_status) && (
                 <button onClick={() => { const b = detailBag; setDetailBag(null); openEditBag(b); }} className="btn-secondary">
                   <Pencil className="w-4 h-4" /> Edit Bag

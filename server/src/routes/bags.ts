@@ -12,6 +12,7 @@ import {
   recordPrintJob,
   sanitizeBagForAuth,
 } from '../services/bags.js';
+import { sellScannedBag } from '../services/commercial.js';
 
 export const bagsRouter = Router();
 const qrLookupLimiter = createRateLimiter('qr-lookup', 180, 60_000);
@@ -161,5 +162,32 @@ bagsRouter.post('/:id/transition', requireAuth, requirePermission(PERMISSIONS.BA
   } catch (err: any) {
     const status = err.code === 'ALREADY_SEALED' || err.code === 'DUPLICATE_TRANSITION' ? 409 : 400;
     res.status(status).json({ error: err.message, code: err.code });
+  }
+});
+
+bagsRouter.post('/:id/sell', requireAuth, requirePermission(PERMISSIONS.SALES_MANAGE), (req, res) => {
+  try {
+    const result = sellScannedBag(
+      {
+        businessId: req.auth!.businessId,
+        bagId: String(req.params.id),
+        customerId: req.body?.customerId || null,
+        customerName: req.body?.customerName,
+        customerPhone: req.body?.customerPhone,
+        ratePerKg: req.body?.ratePerKg !== undefined && req.body?.ratePerKg !== '' ? Number(req.body.ratePerKg) : undefined,
+        billType: req.body?.billType === 'GST' ? 'GST' : 'SUPPLY_ONLY',
+        taxId: req.body?.taxId || null,
+        note: req.body?.note,
+        userId: req.auth!.userId,
+        deviceId: req.auth!.deviceId,
+      },
+      req.auth!
+    );
+    res.status(201).json({
+      sale: result.sale,
+      bag: result.bag ? sanitizeBagForAuth(result.bag, req.auth!) : null,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
