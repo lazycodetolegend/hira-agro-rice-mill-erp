@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, ShieldAlert, Search, ReceiptIndianRupee, RotateCcw, Printer, Trash2, Plus } from 'lucide-react';
+import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, ShieldAlert, Search, ReceiptIndianRupee, RotateCcw, Printer, Trash2, Plus, ImagePlus } from 'lucide-react';
 import { apiFetch, isNetworkError, safeRandomUUID } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -23,6 +23,7 @@ export function ScannerPage() {
   const [scanMode, setScanMode] = useState<ScanMode>('SALE_OUTPUT');
   const [showAdvancedModes, setShowAdvancedModes] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraBlocked, setCameraBlocked] = useState(false);
   const [manualToken, setManualToken] = useState('');
   const [enableGps, setEnableGps] = useState(false);
   const [lookupResult, setLookupResult] = useState<any | null>(null);
@@ -43,8 +44,10 @@ export function ScannerPage() {
   const [activeBill, setActiveBill] = useState<BillData | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scanLockRef = useRef(false);
   const readerId = 'ricemill-qr-reader';
+  const fileReaderId = 'ricemill-qr-file-reader';
 
   useEffect(() => {
     if (isOnline) {
@@ -92,29 +95,92 @@ export function ScannerPage() {
 
   const startCamera = async () => {
     setActionMessage(null);
+    setCameraBlocked(false);
     scanLockRef.current = false;
+
+    if (!window.isSecureContext) {
+      setCameraBlocked(true);
+      setActionMessage({
+        type: 'err',
+        text: 'Live camera requires HTTPS. Open the https:// site or use Photo Scan below.',
+      });
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraBlocked(true);
+      setActionMessage({
+        type: 'err',
+        text: 'Browser camera API is unavailable on this device/webview. Use Take Photo to Scan QR below.',
+      });
+      return;
+    }
+
     try {
+      // Request explicit permission via getUserMedia first so Chrome/Android prompts cleanly
+      const probeStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+      });
+      probeStream.getTracks().forEach((tr) => tr.stop());
+
       const qr = new Html5Qrcode(readerId);
       scannerRef.current = qr;
       setCameraActive(true);
-      await qr.start(
-        { facingMode: 'environment' },
-        { fps: 12, qrbox: { width: 240, height: 240 } },
-        (decodedText) => {
-          if (scanLockRef.current) return;
-          scanLockRef.current = true;
-          setManualToken(decodedText);
-          stopCamera();
-          handleLookup(decodedText);
-        },
-        () => {}
-      );
+
+      const onDecoded = (decodedText: string) => {
+        if (scanLockRef.current) return;
+        scanLockRef.current = true;
+        setManualToken(decodedText);
+        stopCamera();
+        handleLookup(decodedText);
+      };
+
+      try {
+        await qr.start({ facingMode: 'environment' }, { fps: 12, qrbox: { width: 240, height: 240 } }, onDecoded, () => {});
+      } catch {
+        const cams = await Html5Qrcode.getCameras();
+        if (!cams.length) throw new Error('No camera device detected');
+        const rear = cams.find((c) => /back|rear|environment/i.test(c.label)) || cams[cams.length - 1];
+        await qr.start(rear.id, { fps: 12, qrbox: { width: 240, height: 240 } }, onDecoded, () => {});
+      }
     } catch (err: any) {
-      setCameraActive(false);
+      await stopCamera();
+      const errMsg = String(err?.message || err?.name || 'permission denied');
+      const isDenied = /denied|notallowed|permission|dismissed/i.test(errMsg) || err?.name === 'NotAllowedError';
+      setCameraBlocked(isDenied);
       setActionMessage({
         type: 'err',
-        text: `Camera unavailable (${err?.message || 'permission denied'}). Use hardware scanner or manual input below.`,
+        text: isDenied
+          ? 'Camera permission is blocked in Chrome for this site. Use "Photo Scan" below (opens phone camera directly) or allow Camera in Chrome Site Settings.'
+          : `Camera unavailable (${errMsg}). Use Photo Scan, hardware scanner, or manual input below.`,
       });
+    }
+  };
+
+  const handleScanPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setActionMessage(null);
+    setBusy(true);
+    try {
+      const qr = new Html5Qrcode(fileReaderId);
+      const decodedText = await qr.scanFile(file, false);
+      try {
+        qr.clear();
+      } catch {
+        // ignore clear failure
+      }
+      setCameraBlocked(false);
+      setManualToken(decodedText);
+      await handleLookup(decodedText);
+    } catch {
+      setActionMessage({
+        type: 'err',
+        text: 'Could not detect a QR code in that photo. Hold steady closer to the QR label and try again.',
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -674,6 +740,15 @@ export function ScannerPage() {
         {/* Camera Scanner Box */}
         <div className="space-y-2">
           <div id={readerId} className={cameraActive ? 'w-full rounded-xl overflow-hidden border border-stone-300' : 'hidden'} />
+          <div id={fileReaderId} className="hidden" />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleScanPhotoFile}
+            className="hidden"
+          />
           <div className="flex flex-wrap gap-2">
             {!cameraActive ? (
               <button type="button" onClick={startCamera} className="btn-primary flex-1">
@@ -684,7 +759,27 @@ export function ScannerPage() {
                 <CameraOff className="w-5 h-5" /> {t('scanner.stopCamera')}
               </button>
             )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              className="btn-amber shrink-0"
+              title="Open phone Camera app directly to snap & decode QR"
+            >
+              <ImagePlus className="w-5 h-5" /> Photo Scan
+            </button>
           </div>
+
+          {cameraBlocked && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5">
+              <div className="font-bold">How to turn Camera ON (Android App Info does not list PWA cameras):</div>
+              <ol className="list-decimal pl-4 space-y-0.5">
+                <li>Tap <strong>Photo Scan</strong> above — it uses your phone’s Camera app immediately even when live camera is blocked.</li>
+                <li>For live scanning: open <strong>Google Chrome</strong> → go to <strong>hira-agro-rice-mill-erp.vercel.app</strong> → tap the <strong>Tune / Lock icon</strong> beside the URL → <strong>Permissions → Camera → Allow</strong>.</li>
+                <li>Also ensure <strong>Phone Settings → Apps → Chrome → Permissions → Camera</strong> is <strong>Allow</strong>, then reload this app.</li>
+              </ol>
+            </div>
+          )}
         </div>
 
         {/* Manual / USB Barcode Scanner Input */}
