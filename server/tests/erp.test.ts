@@ -82,12 +82,14 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     assert.equal(userRes.status, 201);
   });
 
-  await t.test('3. Verify default Godown 1-3, Products, Taxes & 10-ton (10,000 kg) truck receipt', async () => {
+  await t.test('3. Verify default Godown 1-5, Products, Taxes & 10-ton (10,000 kg) truck receipt', async () => {
     catalog = (await api('/masters/catalog', {}, adminToken)).json;
     const whNames = catalog.warehouses.map((w: any) => w.name);
     assert.ok(whNames.includes('Godown No. 1'));
     assert.ok(whNames.includes('Godown No. 2'));
     assert.ok(whNames.includes('Godown No. 3'));
+    assert.ok(whNames.includes('Godown No. 4'));
+    assert.ok(whNames.includes('Godown No. 5'));
     assert.ok(catalog.products.length >= 5);
     assert.ok(catalog.taxes.length >= 2);
 

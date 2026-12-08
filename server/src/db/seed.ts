@@ -1,20 +1,26 @@
-import { queryOne, execute, withTransaction, nowIso } from '../db/connection.js';
+import { queryAll, queryOne, execute, withTransaction, nowIso } from '../db/connection.js';
 import { newId, hashPassword } from '../utils/crypto.js';
 import { DEFAULT_ROLE_PRESETS } from '../middleware/rbac.js';
 import { initializeBusinessAccounting } from '../services/accounting.js';
 
-export function ensureDefaultCatalog(businessId: string) {
-  const now = nowIso();
+const DEFAULT_GODOWNS = [
+  { code: 'GDN-1', name: 'Godown No. 1', altName: 'Godown 1', address: 'Main Mill Yard' },
+  { code: 'GDN-2', name: 'Godown No. 2', altName: 'Godown 2', address: 'Storage Bay 2' },
+  { code: 'GDN-3', name: 'Godown No. 3', altName: 'Godown 3', address: 'Dispatch Bay 3' },
+  { code: 'GDN-4', name: 'Godown No. 4', altName: 'Godown 4', address: 'Storage Bay 4' },
+  { code: 'GDN-5', name: 'Godown No. 5', altName: 'Godown 5', address: 'Storage Bay 5' },
+];
 
-  // 1. Warehouses: Godown No. 1, Godown No. 2, Godown No. 3
-  const whCount = queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM warehouses WHERE business_id = ?', [businessId]);
-  if ((whCount?.c || 0) === 0) {
-    const godowns = [
-      { code: 'GDN-1', name: 'Godown No. 1', address: 'Main Mill Yard' },
-      { code: 'GDN-2', name: 'Godown No. 2', address: 'Storage Bay 2' },
-      { code: 'GDN-3', name: 'Godown No. 3', address: 'Dispatch Bay 3' },
-    ];
-    for (const g of godowns) {
+export function ensureDefaultGodowns(businessId: string) {
+  const now = nowIso();
+  for (const g of DEFAULT_GODOWNS) {
+    const existing = queryOne<{ id: string }>(
+      `SELECT id FROM warehouses
+       WHERE business_id = ? AND (code = ? OR LOWER(TRIM(name)) IN (LOWER(?), LOWER(?)))
+       LIMIT 1`,
+      [businessId, g.code, g.name, g.altName]
+    );
+    if (!existing) {
       const whId = newId();
       execute(
         `INSERT INTO warehouses (id, business_id, code, name, address, is_active, is_demo, created_at, updated_at)
@@ -28,6 +34,22 @@ export function ensureDefaultCatalog(businessId: string) {
       );
     }
   }
+}
+
+export function ensureDefaultGodownsForAllBusinesses() {
+  return withTransaction(() => {
+    const businesses = queryAll<{ id: string }>('SELECT id FROM businesses');
+    for (const biz of businesses) {
+      ensureDefaultGodowns(biz.id);
+    }
+  });
+}
+
+export function ensureDefaultCatalog(businessId: string) {
+  const now = nowIso();
+
+  // 1. Warehouses: Godown No. 1 through Godown No. 5
+  ensureDefaultGodowns(businessId);
 
   // 2. Varieties & Grades
   const varCount = queryOne<{ c: number }>('SELECT COUNT(*) AS c FROM product_varieties WHERE business_id = ?', [businessId]);

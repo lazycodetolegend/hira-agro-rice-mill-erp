@@ -3,7 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { initSchema } from './db/schema.js';
-import { seedInitialDemoBusiness } from './db/seed.js';
+import { ensureDefaultGodownsForAllBusinesses, seedInitialDemoBusiness } from './db/seed.js';
 import { getDirtyVersion } from './db/connection.js';
 import {
   closeMongoClient,
@@ -52,6 +52,7 @@ function isOriginAllowed(origin: string | undefined): boolean {
 export function createApp() {
   initSchema();
   seedInitialDemoBusiness();
+  ensureDefaultGodownsForAllBusinesses();
   reconcileReversedSalesStockAndBags();
 
   const app = express();
