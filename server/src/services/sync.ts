@@ -1,6 +1,6 @@
 import { queryAll, queryOne, execute, withTransaction, nowIso } from '../db/connection.js';
 import { newId } from '../utils/crypto.js';
-import { createTruckAndLot } from './lots.js';
+import { createTruckAndLot, updateTruckAndLot } from './lots.js';
 import { createBags, transitionBagStatus, updateBagDetails } from './bags.js';
 import { recordInventoryMovement } from './inventory.js';
 import { createOrCompleteProductionBatch } from './production.js';
@@ -20,6 +20,7 @@ export interface OfflineOperation {
   idempotencyKey: string;
   entityType:
     | 'LOT_DRAFT'
+    | 'LOT_UPDATE'
     | 'BAGS_CREATE'
     | 'BAG_UPDATE'
     | 'BAG_TRANSITION'
@@ -38,6 +39,7 @@ export interface OfflineOperation {
 
 const SYNC_REQUIRED_PERMISSION: Record<OfflineOperation['entityType'], string> = {
   LOT_DRAFT: PERMISSIONS.LOTS_MANAGE,
+  LOT_UPDATE: PERMISSIONS.LOTS_MANAGE,
   BAGS_CREATE: PERMISSIONS.BAGS_CREATE,
   BAG_UPDATE: PERMISSIONS.BAGS_CREATE,
   BAG_TRANSITION: PERMISSIONS.BAGS_SCAN,
@@ -178,6 +180,13 @@ export function processSyncPush(ops: OfflineOperation[], auth: AuthContext) {
           ...op.payload,
           businessId: auth.businessId,
           status: op.payload.status || 'Draft',
+          userId: auth.userId,
+          deviceId: auth.deviceId,
+        });
+      } else if (op.entityType === 'LOT_UPDATE') {
+        appliedResult = updateTruckAndLot({
+          ...op.payload,
+          businessId: auth.businessId,
           userId: auth.userId,
           deviceId: auth.deviceId,
         });

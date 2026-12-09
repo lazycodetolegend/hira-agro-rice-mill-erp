@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Truck, Plus, CheckCircle, AlertTriangle, Calculator, Scale, FileText, Trash2, QrCode } from 'lucide-react';
+import { Truck, Plus, CheckCircle, AlertTriangle, Calculator, Scale, FileText, Trash2, QrCode, Pencil } from 'lucide-react';
 import { apiFetch, isNetworkError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
@@ -7,92 +7,139 @@ import { StatusBadge } from '../components/StatusBadge';
 import { NumericKeypad } from '../components/NumericKeypad';
 import { BillPreviewModal, type BillData } from '../components/BillPreviewModal';
 
+interface TruckProductItem {
+  id: string;
+  productName: string;
+  weightMode: 'EXACT' | 'BAG_BY_BAG';
+  unit: string;
+  netWeight: string;
+  bagInputKg: string;
+  bagScanRef: string;
+  weighedBags: Array<{ id: string; netWeightKg: number; tagRef?: string }>;
+  ratePerUnit: string;
+  rateUnit: string;
+}
+
+const unitToKgFactor = (u: string) =>
+  u === 'ton' ? 1000 : u === 'quintal' ? 100 : u === 'g' ? 0.001 : u === 'bag' ? 50 : 1;
+
+const rateUnitToKgFactor = (u: string) =>
+  u === 'ton' ? 1000 : u === 'quintal' ? 100 : 1;
+
+const makeEmptyItem = (defaultProductName = ''): TruckProductItem => ({
+  id: `${Date.now()}-${Math.random()}`,
+  productName: defaultProductName,
+  weightMode: 'EXACT',
+  unit: 'kg',
+  netWeight: '100',
+  bagInputKg: '50',
+  bagScanRef: '',
+  weighedBags: [],
+  ratePerUnit: '35',
+  rateUnit: 'kg',
+});
+
 export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: any) => void }) {
   const { hasPerm, business } = useAuth();
-  const { isOnline, snapshot, outbox, queueOfflineOp } = useSync();
+  const { isOnline, snapshot, outbox, queueOfflineOp, refreshSnapshot } = useSync();
 
   const [lots, setLots] = useState<any[]>([]);
-  const [catalog, setCatalog] = useState<any>({ products: [], varieties: [], warehouses: [], taxes: [] });
+  const [catalog, setCatalog] = useState<any>({ products: [], warehouses: [], taxes: [] });
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [showCreate, setShowCreate] = useState(false);
-  const [keypadField, setKeypadField] = useState<'gross' | 'tare' | 'bagWeight' | null>(null);
+  const [keypadTarget, setKeypadTarget] = useState<{ itemId: string; field: 'net' | 'bagWeight' } | null>(null);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [activeBill, setActiveBill] = useState<BillData | null>(null);
 
-  // Form fields (No Moisture %, No duplicate columns — Customer Name & Customer Phone)
+  // Create Truck & Multi-Variety Form State
   const [truckNumber, setTruckNumber] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('');
-  const [materialType, setMaterialType] = useState('PADDY');
-  const [productId, setProductId] = useState('');
-  const [varietyId, setVarietyId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
-
-  // Quick inline variety / product add
-  const [newVarietyName, setNewVarietyName] = useState('');
-  const [showAddVariety, setShowAddVariety] = useState(false);
-
-  // Weight Mode: EXACT vs BAG_BY_BAG
-  const [weightMode, setWeightMode] = useState<'EXACT' | 'BAG_BY_BAG'>('EXACT');
-  const [unit, setUnit] = useState('ton');
-  const [grossWeight, setGrossWeight] = useState('14.2');
-  const [tareWeight, setTareWeight] = useState('4.2');
-
-  // Bag-by-bag weighing state
-  const [bagInputKg, setBagInputKg] = useState('50');
-  const [bagScanRef, setBagScanRef] = useState('');
-  const [weighedBags, setWeighedBags] = useState<Array<{ id: string; netWeightKg: number; tagRef?: string }>>([]);
-
-  // Pricing & Bill System
-  const [ratePerUnit, setRatePerUnit] = useState('22');
-  const [rateUnit, setRateUnit] = useState('kg');
+  const [items, setItems] = useState<TruckProductItem[]>([makeEmptyItem()]);
   const [freightCharges, setFreightCharges] = useState('0');
   const [billType, setBillType] = useState<'SUPPLY_ONLY' | 'GST'>('SUPPLY_ONLY');
   const [taxId, setTaxId] = useState('');
   const [autoGenerateBill, setAutoGenerateBill] = useState(true);
   const [notes, setNotes] = useState('');
 
+  // Edit Lot Modal State
+  const [editLot, setEditLot] = useState<any | null>(null);
+  const [editTruckNumber, setEditTruckNumber] = useState('');
+  const [editCustomerName, setEditCustomerName] = useState('');
+  const [editCustomerPhone, setEditCustomerPhone] = useState('');
+  const [editInvoiceNo, setEditInvoiceNo] = useState('');
+  const [editProductName, setEditProductName] = useState('');
+  const [editWarehouseId, setEditWarehouseId] = useState('');
+  const [editUnit, setEditUnit] = useState('kg');
+  const [editNetWeight, setEditNetWeight] = useState('');
+  const [editRatePerUnit, setEditRatePerUnit] = useState('');
+  const [editRateUnit, setEditRateUnit] = useState('kg');
+  const [editFreightCharges, setEditFreightCharges] = useState('0');
+  const [editBillType, setEditBillType] = useState<'SUPPLY_ONLY' | 'GST'>('SUPPLY_ONLY');
+  const [editTaxId, setEditTaxId] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+
   // Wastage adjustment modal
   const [wastageModalLot, setWastageModalLot] = useState<any | null>(null);
   const [wastageKg, setWastageKg] = useState('');
   const [wastageReason, setWastageReason] = useState('');
 
+  const computeItemTotals = (it: TruckProductItem) => {
+    const bagKg = Number(it.weighedBags.reduce((a, b) => a + b.netWeightKg, 0).toFixed(2));
+    const netKg =
+      it.weightMode === 'BAG_BY_BAG'
+        ? bagKg
+        : Math.max(0, Number(it.netWeight || 0)) * unitToKgFactor(it.unit);
+    const ratePerKg = Number(it.ratePerUnit || 0) / rateUnitToKgFactor(it.rateUnit);
+    const lineSub = Number((netKg * ratePerKg).toFixed(2));
+    return { bagKg, netKg, ratePerKg, lineSub };
+  };
+
   const mergePendingLots = (baseLots: any[]) => {
     const pending = outbox
       .filter((o) => o.entityType === 'LOT_DRAFT' && o.syncStatus !== 'Synced')
-      .map((o) => {
+      .flatMap((o) => {
         const p = o.payload || {};
-        const prod = catalog.products.find((pr: any) => pr.id === p.productId) || snapshot?.products?.find((pr: any) => pr.id === p.productId);
-        const wh = catalog.warehouses.find((w: any) => w.id === p.warehouseId) || snapshot?.warehouses?.find((w: any) => w.id === p.warehouseId);
-        const factor = p.unit === 'ton' ? 1000 : p.unit === 'quintal' ? 100 : p.unit === 'g' ? 0.001 : p.unit === 'bag' ? 50 : 1;
-        const netKg =
-          p.weightMode === 'BAG_BY_BAG'
-            ? Number(p.weighbridgeGross || 0)
-            : Math.max(0, (Number(p.weighbridgeGross || 0) - Number(p.tareWeight || 0)) * factor);
-        const rateFactor = p.rateUnit === 'ton' ? 1000 : p.rateUnit === 'quintal' ? 100 : 1;
-        const ratePerKg = Number(p.ratePerUnit || 0) / rateFactor;
-        return {
-          id: `offline-${o.idempotencyKey}`,
-          lot_number: `OFF-${o.idempotencyKey.slice(0, 6).toUpperCase()}`,
-          receiving_number: `RCV-OFF-${o.idempotencyKey.slice(0, 6).toUpperCase()}`,
-          truck_number: p.truckNumber,
-          customer_name: p.customerName,
-          customer_phone: p.customerPhone,
-          supplier_invoice_no: p.supplierInvoiceNo,
-          product_id: p.productId,
-          product_name: prod?.name || 'Paddy/Rice',
-          warehouse_id: p.warehouseId,
-          warehouse_name: wh?.name || 'Godown',
-          received_qty_kg: Number(netKg.toFixed(2)),
-          rate_per_kg: Number(ratePerKg.toFixed(4)),
-          freight_charges: Number(p.freightCharges || 0),
-          bill_type: p.billType || 'SUPPLY_ONLY',
-          status: `Offline (${o.syncStatus})`,
-          created_at: o.offlineCreatedAt,
-        };
+        const wh =
+          catalog.warehouses.find((w: any) => w.id === p.warehouseId) ||
+          snapshot?.warehouses?.find((w: any) => w.id === p.warehouseId);
+        const rawItems = Array.isArray(p.items) && p.items.length > 0 ? p.items : [p];
+        return rawItems.map((it: any, idx: number) => {
+          const prod =
+            catalog.products.find((pr: any) => pr.id === it.productId) ||
+            snapshot?.products?.find((pr: any) => pr.id === it.productId);
+          const factor = unitToKgFactor(it.unit || 'kg');
+          const netKg =
+            it.weightMode === 'BAG_BY_BAG'
+              ? Number(it.weighbridgeGross || 0)
+              : it.netWeight !== undefined
+                ? Number(it.netWeight || 0) * factor
+                : Math.max(0, (Number(it.weighbridgeGross || 0) - Number(it.tareWeight || 0)) * factor);
+          const ratePerKg = Number(it.ratePerUnit || 0) / rateUnitToKgFactor(it.rateUnit || 'kg');
+          return {
+            id: `offline-${o.idempotencyKey}-${idx}`,
+            lot_number: `OFF-${o.idempotencyKey.slice(0, 6).toUpperCase()}${rawItems.length > 1 ? `-${idx + 1}` : ''}`,
+            receiving_number: `RCV-OFF-${o.idempotencyKey.slice(0, 6).toUpperCase()}`,
+            truck_number: p.truckNumber,
+            customer_name: p.customerName,
+            customer_phone: p.customerPhone,
+            supplier_invoice_no: p.supplierInvoiceNo,
+            product_id: it.productId,
+            product_name: it.productName || prod?.name || 'Paddy/Rice',
+            warehouse_id: p.warehouseId,
+            warehouse_name: wh?.name || 'Godown',
+            received_qty_kg: Number(netKg.toFixed(2)),
+            rate_per_kg: Number(ratePerKg.toFixed(4)),
+            freight_charges: Number(p.freightCharges || 0),
+            bill_type: p.billType || 'SUPPLY_ONLY',
+            status: `Offline (${o.syncStatus})`,
+            created_at: o.offlineCreatedAt,
+          };
+        });
       });
     return [...pending, ...baseLots];
   };
@@ -107,11 +154,6 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       setLots(mergePendingLots(l));
       setCatalog(cat);
       setSuppliers(sups);
-      if (!productId && cat.products.length) {
-        const match = cat.products.find((p: any) => p.material_type === materialType) || cat.products[0];
-        setProductId(match.id);
-      }
-      if (!varietyId && cat.varieties?.length) setVarietyId(cat.varieties[0].id);
       if (!warehouseId && cat.warehouses.length) setWarehouseId(cat.warehouses[0].id);
       if (!taxId && cat.taxes?.length) {
         const gstTax = cat.taxes.find((tx: any) => tx.rate_percent > 0) || cat.taxes[0];
@@ -121,14 +163,11 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       setLots(mergePendingLots(snapshot.lots || []));
       const offlineCat = {
         products: snapshot.products || [],
-        varieties: snapshot.varieties || [],
         warehouses: snapshot.warehouses || [],
         taxes: snapshot.taxes || [],
       };
       setCatalog(offlineCat);
       setSuppliers(snapshot.suppliers || []);
-      if (!productId && offlineCat.products.length) setProductId(offlineCat.products[0].id);
-      if (!varietyId && offlineCat.varieties.length) setVarietyId(offlineCat.varieties[0].id);
       if (!warehouseId && offlineCat.warehouses.length) setWarehouseId(offlineCat.warehouses[0].id);
       if (!taxId && offlineCat.taxes.length) {
         const gstTax = offlineCat.taxes.find((tx: any) => tx.rate_percent > 0) || offlineCat.taxes[0];
@@ -137,7 +176,7 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
     } else {
       const [l, cat, sups] = await Promise.all([
         apiFetch<any[]>('/lots').catch(() => []),
-        apiFetch<any>('/masters/catalog').catch(() => ({ products: [], varieties: [], warehouses: [], taxes: [] })),
+        apiFetch<any>('/masters/catalog').catch(() => ({ products: [], warehouses: [], taxes: [] })),
         apiFetch<any[]>('/masters/suppliers').catch(() => []),
       ]);
       setLots(mergePendingLots(l));
@@ -150,53 +189,32 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
     loadData();
   }, [isOnline, outbox.length]);
 
-  // Auto-pick matching product when Material Type changes
-  const handleMaterialChange = (mat: string) => {
-    setMaterialType(mat);
-    const matching = catalog.products.find((p: any) => p.material_type === mat);
-    if (matching) setProductId(matching.id);
+  const updateItem = (itemId: string, patch: Partial<TruckProductItem>) => {
+    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, ...patch } : it)));
   };
 
-  const handleQuickAddVariety = async () => {
-    if (!newVarietyName.trim()) return;
-    try {
-      const created = await apiFetch('/masters/varieties', {
-        method: 'POST',
-        body: JSON.stringify({ name: newVarietyName.trim() }),
-      });
-      setNewVarietyName('');
-      setShowAddVariety(false);
-      await loadData();
-      if (created?.id) setVarietyId(created.id);
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const addWeighedBag = (weightVal?: number) => {
-    const w = Number(weightVal ?? bagInputKg);
+  const addWeighedBag = (itemId: string, weightVal?: number) => {
+    const target = items.find((it) => it.id === itemId);
+    if (!target) return;
+    const w = Number(weightVal ?? target.bagInputKg);
     if (!w || w <= 0) {
       setError('Enter a positive bag weight in kg.');
       return;
     }
     setError('');
-    setWeighedBags((prev) => [
-      ...prev,
-      { id: `${Date.now()}-${Math.random()}`, netWeightKg: Number(w.toFixed(2)), tagRef: bagScanRef.trim() || undefined },
-    ]);
-    setBagScanRef('');
+    updateItem(itemId, {
+      weighedBags: [
+        ...target.weighedBags,
+        { id: `${Date.now()}-${Math.random()}`, netWeightKg: Number(w.toFixed(2)), tagRef: target.bagScanRef.trim() || undefined },
+      ],
+      bagScanRef: '',
+    });
   };
 
-  const bagByBagTotalKg = Number(weighedBags.reduce((a, b) => a + b.netWeightKg, 0).toFixed(2));
-  const unitFactor = unit === 'ton' ? 1000 : unit === 'quintal' ? 100 : unit === 'g' ? 0.001 : unit === 'bag' ? 50 : 1;
-  const computedNetPreview = weightMode === 'BAG_BY_BAG' ? bagByBagTotalKg : Math.max(0, Number(grossWeight || 0) - Number(tareWeight || 0));
-  const netKgPreview = weightMode === 'BAG_BY_BAG' ? bagByBagTotalKg : computedNetPreview * unitFactor;
-
-  const rateFactor = rateUnit === 'ton' ? 1000 : rateUnit === 'quintal' ? 100 : 1;
-  const ratePerKgPreview = Number(ratePerUnit || 0) / rateFactor;
-  const selectedTax = catalog.taxes?.find((t: any) => t.id === taxId);
+  const totalNetKgPreview = items.reduce((acc, it) => acc + computeItemTotals(it).netKg, 0);
+  const goodsSubtotalPreview = items.reduce((acc, it) => acc + computeItemTotals(it).lineSub, 0);
+  const selectedTax = catalog.taxes?.find((tx: any) => tx.id === taxId);
   const taxPercentPreview = billType === 'GST' ? Number(selectedTax?.rate_percent || 0) : 0;
-  const goodsSubtotalPreview = netKgPreview * ratePerKgPreview;
   const taxAmtPreview = (goodsSubtotalPreview * taxPercentPreview) / 100;
   const grandTotalPreview = goodsSubtotalPreview + taxAmtPreview + Number(freightCharges || 0);
 
@@ -232,7 +250,6 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       return;
     }
 
-    // Fallback summary bill view for lots created offline or without linked purchase doc
     const qty = Number(lot.received_qty_kg || 0);
     const rate = Number(lot.rate_per_kg || 0);
     const sub = Number((qty * rate).toFixed(2));
@@ -265,14 +282,56 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
     });
   };
 
+  const resetCreateForm = () => {
+    setShowCreate(false);
+    setTruckNumber('');
+    setCustomerName('');
+    setCustomerPhone('');
+    setSupplierId('');
+    setSupplierInvoiceNo('');
+    setFreightCharges('0');
+    setNotes('');
+    setItems([makeEmptyItem()]);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setMsg('');
 
-    if (weightMode === 'BAG_BY_BAG' && weighedBags.length === 0) {
-      setError('Please add at least one bag weight in Bag-by-Bag weighing mode.');
-      return;
+    const apiItems = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      const trimmedName = it.productName.trim();
+      if (!trimmedName) {
+        setError(`Enter a Product / Variety name for Item #${idx + 1}.`);
+        return;
+      }
+      if (it.weightMode === 'BAG_BY_BAG' && it.weighedBags.length === 0) {
+        setError(`Add at least one bag weight for ${trimmedName} (Item #${idx + 1}).`);
+        return;
+      }
+      const { bagKg } = computeItemTotals(it);
+      if (it.weightMode === 'EXACT' && !(Number(it.netWeight) > 0)) {
+        setError(`Enter a positive Net Weight for ${trimmedName} (Item #${idx + 1}).`);
+        return;
+      }
+      const matched = catalog.products.find(
+        (p: any) => p.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+      apiItems.push({
+        productId: matched?.id,
+        productName: trimmedName,
+        warehouseId,
+        weightMode: it.weightMode,
+        unit: it.weightMode === 'BAG_BY_BAG' ? 'kg' : it.unit,
+        netWeight: it.weightMode === 'BAG_BY_BAG' ? bagKg : Number(it.netWeight),
+        weighbridgeGross: it.weightMode === 'BAG_BY_BAG' ? bagKg : Number(it.netWeight),
+        tareWeight: 0,
+        weighedBags: it.weightMode === 'BAG_BY_BAG' ? it.weighedBags.map((b) => ({ netWeightKg: b.netWeightKg })) : undefined,
+        ratePerUnit: Number(it.ratePerUnit || 0),
+        rateUnit: it.rateUnit,
+      });
     }
 
     const payload = {
@@ -281,17 +340,8 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       customerName: customerName.trim() || undefined,
       customerPhone: customerPhone.trim() || undefined,
       supplierInvoiceNo,
-      materialType,
-      productId,
-      varietyId: varietyId || null,
       warehouseId,
-      weightMode,
-      unit: weightMode === 'BAG_BY_BAG' ? 'kg' : unit,
-      weighbridgeGross: weightMode === 'BAG_BY_BAG' ? bagByBagTotalKg : Number(grossWeight),
-      tareWeight: weightMode === 'BAG_BY_BAG' ? 0 : Number(tareWeight),
-      weighedBags: weightMode === 'BAG_BY_BAG' ? weighedBags.map((b) => ({ netWeightKg: b.netWeightKg })) : undefined,
-      ratePerUnit: Number(ratePerUnit || 0),
-      rateUnit,
+      items: apiItems,
       freightCharges: Number(freightCharges || 0),
       billType,
       taxId: billType === 'GST' ? taxId || null : null,
@@ -301,7 +351,6 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
     };
 
     const buildOfflineBillLot = (opKey: string) => {
-      const prod = catalog.products.find((p: any) => p.id === productId);
       const sub = Number(goodsSubtotalPreview.toFixed(2));
       const taxAmt = Number(taxAmtPreview.toFixed(2));
       const freight = Number(freightCharges || 0);
@@ -315,9 +364,8 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
         customer_name: customerName.trim() || 'Walk-in Customer',
         customer_phone: customerPhone.trim() || undefined,
         supplier_invoice_no: supplierInvoiceNo,
-        product_name: prod?.name || 'Paddy/Rice',
-        received_qty_kg: Number(netKgPreview.toFixed(2)),
-        rate_per_kg: Number(ratePerKgPreview.toFixed(4)),
+        product_name: items.map((i) => i.productName.trim()).join(', '),
+        received_qty_kg: Number(totalNetKgPreview.toFixed(2)),
         freight_charges: freight,
         bill_type: billType,
         created_at: new Date().toISOString(),
@@ -331,17 +379,23 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
               discount_amount: 0,
               tax_amount: taxAmt,
               total_amount: totalAmt,
-              lines: [
-                {
-                  description: prod?.name || 'Paddy / Rice',
-                  hsn_code: prod?.hsn_code,
-                  qty_kg: Number(netKgPreview.toFixed(2)),
-                  rate_per_kg: Number(ratePerKgPreview.toFixed(4)),
+              lines: items.map((it) => {
+                const { netKg, ratePerKg, lineSub } = computeItemTotals(it);
+                const lTax = Number(((lineSub * taxPercentPreview) / 100).toFixed(2));
+                return {
+                  description: it.productName.trim(),
+                  qtyKg: Number(netKg.toFixed(2)),
+                  ratePerKg: Number(ratePerKg.toFixed(4)),
+                  taxRatePercent: taxPercentPreview,
+                  taxAmount: lTax,
+                  lineTotal: Number((lineSub + lTax).toFixed(2)),
+                  qty_kg: Number(netKg.toFixed(2)),
+                  rate_per_kg: Number(ratePerKg.toFixed(4)),
                   tax_rate_percent: taxPercentPreview,
-                  tax_amount: taxAmt,
-                  line_total: Number((sub + taxAmt).toFixed(2)),
-                },
-              ],
+                  tax_amount: lTax,
+                  line_total: Number((lineSub + lTax).toFixed(2)),
+                };
+              }),
             }
           : null,
       };
@@ -353,38 +407,115 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       setMsg(
         `Saved OFFLINE (${offlineLot.lot_number}, ${offlineLot.received_qty_kg} kg).${autoGenerateBill ? ' Offline bill ready — auto-syncs when online!' : ' Will auto-sync when Wi-Fi returns.'}`
       );
-      setShowCreate(false);
-      setTruckNumber('');
-      setCustomerName('');
-      setCustomerPhone('');
-      setWeighedBags([]);
+      resetCreateForm();
       await loadData();
-      if (autoGenerateBill) {
-        openLotBill(offlineLot);
-      }
+      if (autoGenerateBill) openLotBill(offlineLot);
     };
 
     try {
       if (isOnline) {
         const created = await apiFetch('/lots', { method: 'POST', body: JSON.stringify(payload) });
+        const createdList = Array.isArray(created.lots) ? created.lots : [created];
+        const totalKg = createdList.reduce((acc: number, l: any) => acc + Number(l.received_qty_kg || 0), 0);
         setMsg(
-          `Truck & Lot ${created.lot_number} saved (${created.received_qty_kg} kg)${created.generated_bill ? ` • Bill ${created.generated_bill.doc_number} generated!` : '.'}`
+          `Saved ${createdList.map((l: any) => l.lot_number).join(', ')} (${totalKg.toLocaleString('en-IN')} kg)${created.generated_bill ? ` • Bill ${created.generated_bill.doc_number} generated!` : '.'}`
         );
-        setShowCreate(false);
-        setTruckNumber('');
-        setCustomerName('');
-        setCustomerPhone('');
-        setWeighedBags([]);
+        resetCreateForm();
         await loadData();
-        if (autoGenerateBill) {
-          openLotBill(created);
-        }
+        refreshSnapshot();
+        if (autoGenerateBill) openLotBill(created);
       } else {
         await saveOfflineLot();
       }
     } catch (err: any) {
       if (isNetworkError(err)) {
         await saveOfflineLot();
+      } else {
+        setError(err.message);
+      }
+    }
+  };
+
+  const openEditLotModal = (lot: any) => {
+    setError('');
+    setMsg('');
+    setEditLot(lot);
+    setEditTruckNumber(lot.truck_number || '');
+    setEditCustomerName(lot.customer_name || lot.supplier_name || '');
+    setEditCustomerPhone(lot.customer_phone || '');
+    setEditInvoiceNo(lot.supplier_invoice_no || '');
+    setEditProductName(lot.product_name || '');
+    setEditWarehouseId(lot.warehouse_id || warehouseId || catalog.warehouses[0]?.id || '');
+    const dispUnit = lot.display_unit || 'kg';
+    setEditUnit(dispUnit);
+    const factor = unitToKgFactor(dispUnit);
+    setEditNetWeight(String(Number((Number(lot.received_qty_kg || 0) / factor).toFixed(4))));
+    setEditRateUnit('kg');
+    setEditRatePerUnit(String(Number(lot.rate_per_kg || 0)));
+    setEditFreightCharges(String(Number(lot.freight_charges || 0)));
+    setEditBillType(lot.bill_type === 'GST' ? 'GST' : 'SUPPLY_ONLY');
+    setEditTaxId(lot.tax_id || taxId || '');
+    setEditNotes(lot.notes || '');
+  };
+
+  const handleSaveEditLot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLot) return;
+    setError('');
+    setMsg('');
+
+    const trimmedProd = editProductName.trim();
+    if (!trimmedProd) {
+      setError('Product / Variety name is required.');
+      return;
+    }
+    if (!(Number(editNetWeight) > 0)) {
+      setError('Net weight must be positive.');
+      return;
+    }
+    const matchedProd = catalog.products.find(
+      (p: any) => p.name.trim().toLowerCase() === trimmedProd.toLowerCase()
+    );
+    const payload = {
+      truckNumber: editTruckNumber.trim(),
+      customerName: editCustomerName.trim(),
+      customerPhone: editCustomerPhone.trim(),
+      supplierInvoiceNo: editInvoiceNo.trim(),
+      productId: matchedProd?.id,
+      productName: trimmedProd,
+      warehouseId: editWarehouseId,
+      unit: editUnit,
+      netWeight: Number(editNetWeight),
+      ratePerUnit: Number(editRatePerUnit || 0),
+      rateUnit: editRateUnit,
+      freightCharges: Number(editFreightCharges || 0),
+      billType: editBillType,
+      taxId: editBillType === 'GST' ? editTaxId || null : null,
+      notes: editNotes.trim() || null,
+    };
+
+    const saveOfflineEdit = async () => {
+      await queueOfflineOp('LOT_UPDATE', 'UPDATE_LOT_OFFLINE', { lotId: editLot.id, ...payload });
+      setMsg(`Saved offline edit for ${editLot.lot_number}. Will sync when online.`);
+      setEditLot(null);
+    };
+
+    try {
+      if (isOnline && !String(editLot.id).startsWith('offline-')) {
+        const updated = await apiFetch(`/lots/${editLot.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        setMsg(`Updated lot ${updated.lot_number} (${updated.product_name}, ${updated.received_qty_kg} kg).`);
+        setEditLot(null);
+        await loadData();
+        refreshSnapshot();
+      } else {
+        await saveOfflineEdit();
+      }
+    } catch (err: any) {
+      if (isNetworkError(err)) {
+        await saveOfflineEdit();
       } else {
         setError(err.message);
       }
@@ -404,6 +535,7 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       setWastageKg('');
       setWastageReason('');
       await loadData();
+      refreshSnapshot();
     } catch (err: any) {
       setError(err.message);
     }
@@ -417,6 +549,7 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
         body: JSON.stringify({ status: 'Completed' }),
       });
       await loadData();
+      refreshSnapshot();
       setMsg(`Lot ${lot.lot_number} marked Completed.`);
     } catch (err: any) {
       setError(err.message);
@@ -428,7 +561,7 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-[#1F2937]">Truck Receiving & Inbound Lots</h1>
-          <p className="text-sm text-stone-600">Weighbridge or 1-by-1 bag intake with auto-generated GST / Supply-Only billing.</p>
+          <p className="text-sm text-stone-600">Type product varieties with custom weights & rates, and edit receipts anytime.</p>
         </div>
         {hasPerm('lots.manage') && (
           <button onClick={() => setShowCreate(!showCreate)} className="btn-primary">
@@ -440,13 +573,18 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 text-sm font-semibold">{error}</div>}
       {msg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-sm font-semibold">{msg}</div>}
 
+      <datalist id="truck-products-list">
+        {catalog.products.map((p: any) => (
+          <option key={p.id} value={p.name} />
+        ))}
+      </datalist>
+
       {showCreate && (
         <form onSubmit={handleCreate} className="card p-4 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold text-lg text-[#1B4D3E] flex items-center gap-2">
               <Truck className="w-5 h-5" /> New Truck Receipt & Auto Bill
             </h2>
-            {/* Bill Type Selector */}
             <div className="flex gap-2">
               <button
                 type="button"
@@ -469,6 +607,7 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
             </div>
           </div>
 
+          {/* Truck & Customer Header */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <div>
               <label className="text-xs font-bold text-stone-600">Truck Number *</label>
@@ -497,53 +636,10 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
               <label className="text-xs font-bold text-stone-600">Customer Phone</label>
               <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="Mobile number" className="input-field" />
             </div>
-
             <div>
               <label className="text-xs font-bold text-stone-600">Challan / Slip No</label>
               <input value={supplierInvoiceNo} onChange={(e) => setSupplierInvoiceNo(e.target.value)} className="input-field" />
             </div>
-            <div>
-              <label className="text-xs font-bold text-stone-600">Material Type</label>
-              <select value={materialType} onChange={(e) => handleMaterialChange(e.target.value)} className="input-field">
-                <option value="PADDY">Paddy</option>
-                <option value="RICE">Rice</option>
-                <option value="BROKEN_RICE">Broken Rice</option>
-                <option value="BRAN">Bran</option>
-                <option value="HUSK">Husk</option>
-                <option value="OTHER">Other</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-stone-600">Product *</label>
-              <select value={productId} onChange={(e) => setProductId(e.target.value)} className="input-field" required>
-                {catalog.products.map((p: any) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center">
-                <label className="text-xs font-bold text-stone-600">Variety</label>
-                <button type="button" onClick={() => setShowAddVariety(!showAddVariety)} className="text-[11px] font-bold text-[#1B4D3E] underline">
-                  + Add Variety
-                </button>
-              </div>
-              {showAddVariety ? (
-                <div className="flex gap-1">
-                  <input value={newVarietyName} onChange={(e) => setNewVarietyName(e.target.value)} placeholder="New variety" className="input-field" />
-                  <button type="button" onClick={handleQuickAddVariety} className="btn-primary !px-3">Add</button>
-                </div>
-              ) : (
-                <select value={varietyId} onChange={(e) => setVarietyId(e.target.value)} className="input-field">
-                  <option value="">-- Select Variety --</option>
-                  {(catalog.varieties || []).map((v: any) => (
-                    <option key={v.id} value={v.id}>{v.name}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-
             <div>
               <label className="text-xs font-bold text-stone-600">Warehouse (Godown) *</label>
               <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className="input-field" required>
@@ -552,158 +648,243 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
                 ))}
               </select>
             </div>
-
             <div>
               <label className="text-xs font-bold text-stone-600">Notes</label>
               <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional remarks" className="input-field" />
             </div>
           </div>
 
-          {/* Exact Weight vs 1-by-1 Bag Weighing */}
-          <div className="bg-[#FAF7F0] border border-stone-200 rounded-2xl p-4 space-y-3">
+          {/* Products / Varieties Section (supports 1 or multiple varieties with individual rates & net weights, NO tare) */}
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-sm text-[#1B4D3E] flex items-center gap-2">
-                <Scale className="w-4 h-4" /> Weight Entry Mode
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setWeightMode('EXACT')}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
-                    weightMode === 'EXACT' ? 'bg-[#1B4D3E] text-white' : 'bg-white'
-                  }`}
-                >
-                  Exact Weighbridge Weight
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWeightMode('BAG_BY_BAG')}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
-                    weightMode === 'BAG_BY_BAG' ? 'bg-[#1B4D3E] text-white' : 'bg-white'
-                  }`}
-                >
-                  Weigh 1-by-1 Bags (Auto Total)
-                </button>
+              <div>
+                <h3 className="font-bold text-sm text-[#1B4D3E]">Products / Varieties on This Truck *</h3>
+                <p className="text-xs text-stone-500">Type the product name, weight (no tare), and rate. Add multiple rows if customer brought multiple varieties.</p>
               </div>
+              <button
+                type="button"
+                onClick={() => setItems((prev) => [...prev, makeEmptyItem()])}
+                className="btn-secondary !min-h-[36px] !py-1.5 text-xs text-[#1B4D3E]"
+              >
+                <Plus className="w-4 h-4" /> Add Another Product / Variety
+              </button>
             </div>
 
-            {weightMode === 'EXACT' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-bold text-stone-600">Weight Unit</label>
-                  <select value={unit} onChange={(e) => setUnit(e.target.value)} className="input-field">
-                    <option value="ton">Metric Ton (1,000 kg)</option>
-                    <option value="quintal">Quintal (100 kg)</option>
-                    <option value="kg">Kilogram (kg)</option>
-                    <option value="g">Gram (g)</option>
-                    <option value="bag">Bag (50 kg)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-stone-600">Weighbridge Gross ({unit})</label>
-                  <div className="flex gap-1">
-                    <input type="number" step="0.001" value={grossWeight} onChange={(e) => setGrossWeight(e.target.value)} className="input-field" required />
-                    <button type="button" onClick={() => setKeypadField('gross')} className="btn-secondary !px-3"><Calculator className="w-4 h-4" /></button>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-stone-600">Tare Weight ({unit})</label>
-                  <div className="flex gap-1">
-                    <input type="number" step="0.001" value={tareWeight} onChange={(e) => setTareWeight(e.target.value)} className="input-field" required />
-                    <button type="button" onClick={() => setKeypadField('tare')} className="btn-secondary !px-3"><Calculator className="w-4 h-4" /></button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div className="flex gap-1">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={bagInputKg}
-                      onChange={(e) => setBagInputKg(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addWeighedBag();
-                        }
-                      }}
-                      placeholder="Bag weight (kg)"
-                      className="input-field"
-                    />
-                    <button type="button" onClick={() => setKeypadField('bagWeight')} className="btn-secondary !px-3"><Calculator className="w-4 h-4" /></button>
-                  </div>
-                  <div className="flex gap-1 items-center">
-                    <QrCode className="w-4 h-4 text-stone-500 shrink-0" />
-                    <input
-                      value={bagScanRef}
-                      onChange={(e) => setBagScanRef(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addWeighedBag();
-                        }
-                      }}
-                      placeholder="Optional scan/tag ref"
-                      className="input-field"
-                    />
-                  </div>
-                  <div className="flex gap-1.5">
-                    <button type="button" onClick={() => addWeighedBag()} className="btn-primary flex-1">
-                      + Add Bag
-                    </button>
-                    {[50, 25, 60].map((preset) => (
+            {items.map((it, idx) => {
+              const { bagKg, netKg, lineSub } = computeItemTotals(it);
+              return (
+                <div key={it.id} className="bg-[#FAF7F0] border border-stone-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-2">
+                    <span className="font-bold text-sm text-[#1B4D3E] flex items-center gap-2">
+                      <Scale className="w-4 h-4" /> Item #{idx + 1}
+                      {it.productName.trim() ? ` — ${it.productName.trim()}` : ''}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
-                        key={preset}
                         type="button"
-                        onClick={() => addWeighedBag(preset)}
-                        className="btn-secondary !px-2.5 text-xs"
+                        onClick={() => updateItem(it.id, { weightMode: 'EXACT' })}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border ${
+                          it.weightMode === 'EXACT' ? 'bg-[#1B4D3E] text-white border-[#1B4D3E]' : 'bg-white border-stone-300'
+                        }`}
                       >
-                        +{preset}
+                        Exact Net Weight
                       </button>
-                    ))}
-                  </div>
-                </div>
-
-                {weighedBags.length > 0 && (
-                  <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto p-2 bg-white rounded-xl border border-stone-200">
-                    {weighedBags.map((wb, idx) => (
-                      <div key={wb.id} className="inline-flex items-center gap-1.5 bg-[#FAF7F0] border border-stone-300 rounded-lg px-2.5 py-1 text-xs font-semibold">
-                        <span>#{idx + 1}: <strong>{wb.netWeightKg} kg</strong></span>
-                        {wb.tagRef && <span className="text-stone-500">({wb.tagRef})</span>}
+                      <button
+                        type="button"
+                        onClick={() => updateItem(it.id, { weightMode: 'BAG_BY_BAG' })}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border ${
+                          it.weightMode === 'BAG_BY_BAG' ? 'bg-[#1B4D3E] text-white border-[#1B4D3E]' : 'bg-white border-stone-300'
+                        }`}
+                      >
+                        Weigh 1-by-1 Bags
+                      </button>
+                      {items.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setWeighedBags((prev) => prev.filter((x) => x.id !== wb.id))}
-                          className="text-red-600 hover:text-red-800 ml-1"
+                          onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
+                          className="btn-secondary !min-h-[32px] !py-1 !px-2 text-xs text-red-700"
+                          title="Remove this variety"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
                         </button>
-                      </div>
-                    ))}
+                      )}
+                    </div>
                   </div>
-                )}
 
-                <div className="text-xs font-semibold text-[#1B4D3E]">
-                  Weighed Bags: <strong>{weighedBags.length}</strong> • Total Weight: <strong>{bagByBagTotalKg.toLocaleString('en-IN')} kg</strong> (individual QR bags will be auto-created for this lot)
+                  {/* Typed Product Name + Rate */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="lg:col-span-2">
+                      <label className="text-xs font-bold text-stone-600">Product / Variety Name *</label>
+                      <input
+                        type="text"
+                        value={it.productName}
+                        onChange={(e) => updateItem(it.id, { productName: e.target.value })}
+                        list="truck-products-list"
+                        placeholder="Type product / variety (e.g. Old Kolam, Kani Kolam)"
+                        className="input-field bg-white"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold text-stone-600">Rate (₹ per {it.rateUnit}) *</label>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={it.ratePerUnit}
+                          onChange={(e) => updateItem(it.id, { ratePerUnit: e.target.value })}
+                          className="input-field bg-white"
+                          required
+                        />
+                        <select
+                          value={it.rateUnit}
+                          onChange={(e) => updateItem(it.id, { rateUnit: e.target.value })}
+                          className="input-field !w-24 bg-white"
+                        >
+                          <option value="kg">/kg</option>
+                          <option value="quintal">/qtl</option>
+                          <option value="ton">/ton</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {it.weightMode === 'EXACT' && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label className="text-xs font-bold text-stone-600">Unit</label>
+                          <select
+                            value={it.unit}
+                            onChange={(e) => updateItem(it.id, { unit: e.target.value })}
+                            className="input-field bg-white"
+                          >
+                            <option value="kg">kg</option>
+                            <option value="quintal">Quintal</option>
+                            <option value="ton">Ton</option>
+                            <option value="bag">Bag (50kg)</option>
+                            <option value="g">Gram</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs font-bold text-stone-600">Weight *</label>
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              step="0.001"
+                              min="0.001"
+                              value={it.netWeight}
+                              onChange={(e) => updateItem(it.id, { netWeight: e.target.value })}
+                              className="input-field bg-white"
+                              required
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setKeypadTarget({ itemId: it.id, field: 'net' })}
+                              className="btn-secondary !px-2.5"
+                            >
+                              <Calculator className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {it.weightMode === 'BAG_BY_BAG' && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="flex gap-1">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={it.bagInputKg}
+                            onChange={(e) => updateItem(it.id, { bagInputKg: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addWeighedBag(it.id);
+                              }
+                            }}
+                            placeholder="Bag weight (kg)"
+                            className="input-field bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setKeypadTarget({ itemId: it.id, field: 'bagWeight' })}
+                            className="btn-secondary !px-3"
+                          >
+                            <Calculator className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="flex gap-1 items-center">
+                          <QrCode className="w-4 h-4 text-stone-500 shrink-0" />
+                          <input
+                            value={it.bagScanRef}
+                            onChange={(e) => updateItem(it.id, { bagScanRef: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addWeighedBag(it.id);
+                              }
+                            }}
+                            placeholder="Optional scan/tag ref"
+                            className="input-field bg-white"
+                          />
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button type="button" onClick={() => addWeighedBag(it.id)} className="btn-primary flex-1">
+                            + Add Bag
+                          </button>
+                          {[50, 25, 60].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => addWeighedBag(it.id, preset)}
+                              className="btn-secondary !px-2.5 text-xs"
+                            >
+                              +{preset}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {it.weighedBags.length > 0 && (
+                        <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-2 bg-white rounded-xl border border-stone-200">
+                          {it.weighedBags.map((wb, bIdx) => (
+                            <div key={wb.id} className="inline-flex items-center gap-1.5 bg-[#FAF7F0] border border-stone-300 rounded-lg px-2.5 py-1 text-xs font-semibold">
+                              <span>#{bIdx + 1}: <strong>{wb.netWeightKg} kg</strong></span>
+                              {wb.tagRef && <span className="text-stone-500">({wb.tagRef})</span>}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateItem(it.id, { weighedBags: it.weighedBags.filter((x) => x.id !== wb.id) })
+                                }
+                                className="text-red-600 hover:text-red-800 ml-1"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="text-xs font-semibold text-[#1B4D3E]">
+                        Bags: <strong>{it.weighedBags.length}</strong> • Weight: <strong>{bagKg.toLocaleString('en-IN')} kg</strong> (individual QR bags will be auto-created)
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="text-xs font-semibold text-stone-700 flex justify-between pt-1">
+                    <span>Item Net Weight: <strong>{netKg.toLocaleString('en-IN')} kg</strong></span>
+                    <span>Item Amount: <strong className="text-[#1B4D3E]">₹{lineSub.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong></span>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })}
           </div>
 
-          {/* Pricing & Tax Section */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="text-xs font-bold text-stone-600">Rate (₹ per {rateUnit})</label>
-              <div className="flex gap-1">
-                <input type="number" step="0.01" value={ratePerUnit} onChange={(e) => setRatePerUnit(e.target.value)} className="input-field" />
-                <select value={rateUnit} onChange={(e) => setRateUnit(e.target.value)} className="input-field !w-24">
-                  <option value="kg">/kg</option>
-                  <option value="quintal">/qtl</option>
-                  <option value="ton">/ton</option>
-                </select>
-              </div>
-            </div>
+          {/* Freight & Tax Section */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-stone-600">Freight & Other Charges (₹)</label>
               <input type="number" step="0.01" value={freightCharges} onChange={(e) => setFreightCharges(e.target.value)} className="input-field" />
@@ -737,14 +918,14 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
           <div className="bg-[#FAF7F0] border border-emerald-300 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm space-y-0.5">
               <div>
-                Net Weight: <strong className="text-[#1B4D3E]">{netKgPreview.toLocaleString('en-IN')} kg</strong>
+                Items: <strong>{items.length}</strong> • Total Net Weight: <strong className="text-[#1B4D3E]">{totalNetKgPreview.toLocaleString('en-IN')} kg</strong>
               </div>
               <div className="text-xs text-stone-700">
                 Estimated {billType === 'GST' ? `GST Bill (${taxPercentPreview}% tax)` : 'Supply Only Bill (0% tax)'}: <strong>₹{grandTotalPreview.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong>
               </div>
             </div>
             <div className="flex gap-2">
-              <button type="button" onClick={() => setShowCreate(false)} className="btn-secondary">Cancel</button>
+              <button type="button" onClick={resetCreateForm} className="btn-secondary">Cancel</button>
               <button type="submit" className="btn-primary">Save Truck & Generate Bill</button>
             </div>
           </div>
@@ -773,7 +954,12 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
                 </div>
               </div>
 
-              <div className="text-sm font-semibold">{lot.product_name} ({lot.warehouse_name})</div>
+              <div className="text-sm font-semibold">
+                {lot.product_name} ({lot.warehouse_name})
+                {Number(lot.rate_per_kg || 0) > 0 && (
+                  <span className="text-xs text-stone-600 ml-2">• ₹{Number(lot.rate_per_kg).toLocaleString('en-IN')}/kg</span>
+                )}
+              </div>
 
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="bg-[#FAF7F0] p-2 rounded-lg">
@@ -806,6 +992,11 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
                 <button onClick={() => openLotBill(lot)} className="btn-amber !min-h-[40px] !py-1.5 text-xs">
                   <FileText className="w-3.5 h-3.5" /> View / Print Bill
                 </button>
+                {hasPerm('lots.manage') && lot.status !== 'Cancelled' && (
+                  <button onClick={() => openEditLotModal(lot)} className="btn-secondary !min-h-[40px] !py-1.5 text-xs text-[#1B4D3E]">
+                    <Pencil className="w-3.5 h-3.5" /> Edit
+                  </button>
+                )}
                 {onCreateBagsForLot && hasPerm('bags.create') && lot.status !== 'Completed' && lot.status !== 'Cancelled' && (
                   <button onClick={() => onCreateBagsForLot(lot)} className="btn-primary !min-h-[40px] !py-1.5 text-xs">
                     Create Bags & QR
@@ -826,6 +1017,116 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
           );
         })}
       </div>
+
+      {/* Edit Lot Modal */}
+      {editLot && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEditLot} className="bg-white rounded-2xl max-w-xl w-full p-5 max-h-[90vh] overflow-y-auto space-y-4">
+            <div className="flex justify-between items-center border-b border-stone-200 pb-2">
+              <div>
+                <h3 className="text-lg font-bold text-[#1B4D3E]">Edit Lot {editLot.lot_number}</h3>
+                <div className="text-xs text-stone-500">Updates truck info, Stock Ledger & linked Purchase Bill automatically.</div>
+              </div>
+              <StatusBadge status={editLot.status} />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-stone-600">Truck Number *</label>
+                <input value={editTruckNumber} onChange={(e) => setEditTruckNumber(e.target.value)} className="input-field" required />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Customer Name</label>
+                <input value={editCustomerName} onChange={(e) => setEditCustomerName(e.target.value)} list="existing-parties-list" className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Customer Phone</label>
+                <input value={editCustomerPhone} onChange={(e) => setEditCustomerPhone(e.target.value)} className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Challan / Slip No</label>
+                <input value={editInvoiceNo} onChange={(e) => setEditInvoiceNo(e.target.value)} className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Product / Variety Name *</label>
+                <input
+                  type="text"
+                  value={editProductName}
+                  onChange={(e) => setEditProductName(e.target.value)}
+                  list="truck-products-list"
+                  className="input-field"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Warehouse (Godown) *</label>
+                <select value={editWarehouseId} onChange={(e) => setEditWarehouseId(e.target.value)} className="input-field" required>
+                  {catalog.warehouses.map((w: any) => (
+                    <option key={w.id} value={w.id}>{w.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="text-xs font-bold text-stone-600">Unit</label>
+                  <select value={editUnit} onChange={(e) => setEditUnit(e.target.value)} className="input-field">
+                    <option value="kg">kg</option>
+                    <option value="quintal">Quintal</option>
+                    <option value="ton">Ton</option>
+                    <option value="bag">Bag (50kg)</option>
+                    <option value="g">Gram</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-stone-600">Net Weight *</label>
+                  <input type="number" step="0.001" min="0.001" value={editNetWeight} onChange={(e) => setEditNetWeight(e.target.value)} className="input-field" required />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Rate (₹ per {editRateUnit}) *</label>
+                <div className="flex gap-1">
+                  <input type="number" step="0.01" min="0" value={editRatePerUnit} onChange={(e) => setEditRatePerUnit(e.target.value)} className="input-field" required />
+                  <select value={editRateUnit} onChange={(e) => setEditRateUnit(e.target.value)} className="input-field !w-24">
+                    <option value="kg">/kg</option>
+                    <option value="quintal">/qtl</option>
+                    <option value="ton">/ton</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Freight Charges (₹)</label>
+                <input type="number" step="0.01" value={editFreightCharges} onChange={(e) => setEditFreightCharges(e.target.value)} className="input-field" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-stone-600">Bill Type</label>
+                <select value={editBillType} onChange={(e) => setEditBillType(e.target.value as 'SUPPLY_ONLY' | 'GST')} className="input-field">
+                  <option value="SUPPLY_ONLY">Supply Only (0%)</option>
+                  <option value="GST">GST Bill</option>
+                </select>
+              </div>
+              {editBillType === 'GST' && (
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-bold text-stone-600">GST Tax Slab</label>
+                  <select value={editTaxId} onChange={(e) => setEditTaxId(e.target.value)} className="input-field">
+                    {(catalog.taxes || []).map((tx: any) => (
+                      <option key={tx.id} value={tx.id}>{tx.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="sm:col-span-2">
+                <label className="text-xs font-bold text-stone-600">Notes</label>
+                <input value={editNotes} onChange={(e) => setEditNotes(e.target.value)} className="input-field" />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditLot(null)} className="btn-secondary">Cancel</button>
+              <button type="submit" className="btn-primary">Save Changes</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Wastage Modal */}
       {wastageModalLot && (
@@ -851,20 +1152,25 @@ export function LotsPage({ onCreateBagsForLot }: { onCreateBagsForLot?: (lot: an
         </div>
       )}
 
-      {keypadField && (
-        <NumericKeypad
-          label={keypadField === 'gross' ? 'Weighbridge Gross' : keypadField === 'tare' ? 'Tare Weight' : 'Single Bag Weight'}
-          initialValue={keypadField === 'gross' ? grossWeight : keypadField === 'tare' ? tareWeight : bagInputKg}
-          unit={keypadField === 'bagWeight' ? 'kg' : unit}
-          onConfirm={(v) => {
-            if (keypadField === 'gross') setGrossWeight(String(v));
-            else if (keypadField === 'tare') setTareWeight(String(v));
-            else setBagInputKg(String(v));
-            setKeypadField(null);
-          }}
-          onClose={() => setKeypadField(null)}
-        />
-      )}
+      {keypadTarget && (() => {
+        const targetItem = items.find((it) => it.id === keypadTarget.itemId);
+        if (!targetItem) return null;
+        return (
+          <NumericKeypad
+            label={keypadTarget.field === 'net' ? `Net Weight (${targetItem.unit})` : 'Single Bag Weight'}
+            initialValue={keypadTarget.field === 'net' ? targetItem.netWeight : targetItem.bagInputKg}
+            unit={keypadTarget.field === 'bagWeight' ? 'kg' : targetItem.unit}
+            onConfirm={(v) => {
+              updateItem(
+                targetItem.id,
+                keypadTarget.field === 'net' ? { netWeight: String(v) } : { bagInputKg: String(v) }
+              );
+              setKeypadTarget(null);
+            }}
+            onClose={() => setKeypadTarget(null)}
+          />
+        );
+      })()}
 
       {activeBill && (
         <BillPreviewModal bill={activeBill} business={business} onClose={() => setActiveBill(null)} />

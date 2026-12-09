@@ -3,6 +3,7 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../middleware/rbac.js';
 import {
   createTruckAndLot,
+  updateTruckAndLot,
   getLotWithSummary,
   listLotsWithSummary,
   recordLotWastageOrAdjustment,
@@ -35,6 +36,21 @@ lotsRouter.post('/', requireAuth, requirePermission(PERMISSIONS.LOTS_MANAGE), (r
       deviceId: req.auth!.deviceId,
     });
     res.status(201).json(lot);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+lotsRouter.patch('/:id', requireAuth, requirePermission(PERMISSIONS.LOTS_MANAGE), (req, res) => {
+  try {
+    const lot = updateTruckAndLot({
+      ...req.body,
+      businessId: req.auth!.businessId,
+      lotId: String(req.params.id),
+      userId: req.auth!.userId,
+      deviceId: req.auth!.deviceId,
+    });
+    res.json(lot);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

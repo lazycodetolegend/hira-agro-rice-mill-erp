@@ -7,6 +7,7 @@ export interface OutboxOp {
   idempotencyKey: string;
   entityType:
     | 'LOT_DRAFT'
+    | 'LOT_UPDATE'
     | 'BAGS_CREATE'
     | 'BAG_UPDATE'
     | 'BAG_TRANSITION'

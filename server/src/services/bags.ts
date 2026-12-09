@@ -87,13 +87,16 @@ function generateUniqueQrToken(businessId: string): { tokenId: string; token: st
   throw new Error('Failed to generate unique QR token after retries.');
 }
 
-function resolveOrCreateProduct(
+export function resolveOrCreateProduct(
   businessId: string,
   userId: string,
   productId?: string,
-  productName?: string
+  productName?: string,
+  defaultMaterialType: 'PADDY' | 'RICE' | 'BROKEN_RICE' | 'BRAN' | 'HUSK' | 'OTHER' = 'RICE'
 ): {
   id: string;
+  name: string;
+  material_type: string;
   variety_id: string | null;
   grade_id: string | null;
   default_sale_rate_per_kg: number;
@@ -101,24 +104,28 @@ function resolveOrCreateProduct(
   let prod = productId
     ? queryOne<{
         id: string;
+        name: string;
+        material_type: string;
         variety_id: string | null;
         grade_id: string | null;
         default_sale_rate_per_kg: number;
-      }>('SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?', [
-        productId,
-        businessId,
-      ])
+      }>(
+        'SELECT id, name, material_type, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE id = ? AND business_id = ?',
+        [productId, businessId]
+      )
     : undefined;
 
   if (!prod && productName && productName.trim()) {
     const cleanName = productName.trim();
     prod = queryOne<{
       id: string;
+      name: string;
+      material_type: string;
       variety_id: string | null;
       grade_id: string | null;
       default_sale_rate_per_kg: number;
     }>(
-      'SELECT id, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)',
+      'SELECT id, name, material_type, variety_id, grade_id, default_sale_rate_per_kg FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)',
       [businessId, cleanName]
     );
     if (!prod) {
@@ -129,13 +136,20 @@ function resolveOrCreateProduct(
         `INSERT INTO products (
           id, business_id, sku, name, material_type, default_unit, low_stock_threshold_kg,
           default_sale_rate_per_kg, is_active, created_at, updated_at, created_by
-        ) VALUES (?, ?, ?, ?, 'RICE', 'kg', 500, 0, 1, ?, ?, ?)`,
-        [newProdId, businessId, sku, cleanName, createdAt, createdAt, userId]
+        ) VALUES (?, ?, ?, ?, ?, 'kg', 500, 0, 1, ?, ?, ?)`,
+        [newProdId, businessId, sku, cleanName, defaultMaterialType, createdAt, createdAt, userId]
       );
-      prod = { id: newProdId, variety_id: null, grade_id: null, default_sale_rate_per_kg: 0 };
+      prod = {
+        id: newProdId,
+        name: cleanName,
+        material_type: defaultMaterialType,
+        variety_id: null,
+        grade_id: null,
+        default_sale_rate_per_kg: 0,
+      };
     }
   }
-  if (!prod) throw new Error('Product is required.');
+  if (!prod) throw new Error('Product name is required.');
   return prod;
 }
 

@@ -1119,5 +1119,77 @@ test('Rice Mill ERP End-to-End Acceptance Criteria', async (t) => {
     assert.equal(Number(dashAfterReconcile.current_stock_kg.toFixed(2)), Number(dashAfterBatchRev.current_stock_kg.toFixed(2)));
   });
 
+  await t.test('16. Multi-Variety Truck Receive (Typed Products, Different Rates, No Tare) & Lot Edit', async () => {
+    const wh = catalog.warehouses[3] || catalog.warehouses[0]; // Godown No. 4
+    const dashBefore = (await api('/dashboard', {}, adminToken)).json;
+
+    const multiRes = await api('/lots', {
+      method: 'POST',
+      body: JSON.stringify({
+        truckNumber: 'MH-09-TR-7777',
+        customerName: 'Multi Variety Kisan',
+        customerPhone: '9876500111',
+        warehouseId: wh.id,
+        billType: 'SUPPLY_ONLY',
+        autoGenerateBill: true,
+        items: [
+          {
+            productName: 'Old Kolam Truck Variety',
+            weightMode: 'EXACT',
+            unit: 'kg',
+            netWeight: 100,
+            ratePerUnit: 36,
+            rateUnit: 'kg',
+          },
+          {
+            productName: 'Kani Kolam Truck Variety',
+            weightMode: 'EXACT',
+            unit: 'kg',
+            netWeight: 200,
+            ratePerUnit: 28,
+            rateUnit: 'kg',
+          },
+        ],
+      }),
+    }, adminToken);
+    assert.equal(multiRes.status, 201);
+    assert.equal(multiRes.json.lots.length, 2);
+    assert.equal(multiRes.json.generated_bill.lines.length, 2);
+    assert.equal(multiRes.json.generated_bill.total_amount, 9200); // 100*36 + 200*28 = 3600 + 5600
+
+    const lotOld = multiRes.json.lots[0];
+    const dashAfterMulti = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(Number((dashAfterMulti.current_stock_kg - dashBefore.current_stock_kg).toFixed(2)), 300);
+
+    // Edit lotOld: increase weight 100 -> 150 kg and change rate 36 -> 40/kg, update truck number
+    const editRes = await api(`/lots/${lotOld.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        truckNumber: 'MH-09-TR-8888',
+        productName: 'Old Kolam Super',
+        warehouseId: wh.id,
+        unit: 'kg',
+        netWeight: 150,
+        ratePerUnit: 40,
+        rateUnit: 'kg',
+        billType: 'SUPPLY_ONLY',
+      }),
+    }, adminToken);
+    assert.equal(editRes.status, 200);
+    assert.equal(editRes.json.truck_number, 'MH-09-TR-8888');
+    assert.equal(editRes.json.product_name, 'Old Kolam Super');
+    assert.equal(editRes.json.received_qty_kg, 150);
+    assert.equal(editRes.json.rate_per_kg, 40);
+    assert.equal(editRes.json.generated_bill.total_amount, 11600); // 150*40 + 200*28 = 6000 + 5600
+
+    const dashAfterEdit = (await api('/dashboard', {}, adminToken)).json;
+    assert.equal(Number((dashAfterEdit.current_stock_kg - dashAfterMulti.current_stock_kg).toFixed(2)), 50);
+
+    const tb = (await api('/accounting/reports/trial-balance', {}, adminToken)).json;
+    const bs = (await api('/accounting/reports/balance-sheet', {}, adminToken)).json;
+    assert.equal(tb.is_balanced, true);
+    assert.equal(bs.is_balanced, true);
+  });
+
   server.close();
 });
